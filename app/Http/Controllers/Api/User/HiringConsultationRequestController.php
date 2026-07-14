@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\HiringConsultationRequest;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Validator;
 
 class HiringConsultationRequestController extends Controller
 {
@@ -61,7 +62,7 @@ class HiringConsultationRequestController extends Controller
             }
         }
 
-        $request->validate([
+        $validator = Validator::make($request->all(), [
             'full_name' => 'required|string',
             'email' => 'required|email',
             'phone_number' => 'nullable|string',
@@ -75,6 +76,14 @@ class HiringConsultationRequestController extends Controller
             'preferred_consultation_date' => 'nullable|date',
             'additional_info' => 'nullable|string',
         ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Validation errors occurred.',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
 
         $data = $request->only([
             'full_name',
