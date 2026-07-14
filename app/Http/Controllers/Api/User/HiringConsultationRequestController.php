@@ -12,6 +12,55 @@ class HiringConsultationRequestController extends Controller
     // Store a new hiring consultation request
     public function store(Request $request)
     {
+        $user = Auth::guard('user')->user() ?: Auth::user();
+
+        // Map camelCase fields to snake_case fields
+        $mappings = [
+            'fullName' => 'full_name',
+            'phone' => 'phone_number',
+            'companyName' => 'company_name',
+            'industry' => 'industry_sector',
+            'companySize' => 'company_size',
+            'companyDescription' => 'company_description',
+            'hiringNeeds' => 'hiring_needs',
+            'positionsToFill' => 'number_of_positions',
+            'urgency' => 'hiring_urgency',
+            'preferredDate' => 'preferred_consultation_date',
+            'additionalInfo' => 'additional_info',
+        ];
+
+        foreach ($mappings as $camel => $snake) {
+            if ($request->has($camel) && !$request->has($snake)) {
+                $request->merge([$snake => $request->input($camel)]);
+            }
+        }
+
+        // Fallback to authenticated user info if not provided
+        if ($user) {
+            if (!$request->filled('full_name')) {
+                $request->merge(['full_name' => $user->name]);
+            }
+            if (!$request->filled('email')) {
+                $request->merge(['email' => $user->email]);
+            }
+            if (!$request->filled('phone_number')) {
+                $request->merge(['phone_number' => $user->phone]);
+            }
+
+            // Fallback company details from employer profile if not provided
+            if (!$request->filled('company_name')) {
+                $employer = $user->employer;
+                if ($employer) {
+                    $request->merge([
+                        'company_name' => $employer->company_name,
+                        'company_size' => $employer->company_size,
+                        'industry_sector' => $employer->industry,
+                        'company_description' => $employer->company_description,
+                    ]);
+                }
+            }
+        }
+
         $request->validate([
             'full_name' => 'required|string',
             'email' => 'required|email',
@@ -27,9 +76,23 @@ class HiringConsultationRequestController extends Controller
             'additional_info' => 'nullable|string',
         ]);
 
-        $data = $request->all();
-        $data['user_id'] = Auth::id(); // authenticated user
-        $data['status'] = 'pending';   // default
+        $data = $request->only([
+            'full_name',
+            'email',
+            'phone_number',
+            'company_name',
+            'industry_sector',
+            'company_size',
+            'company_description',
+            'hiring_needs',
+            'number_of_positions',
+            'hiring_urgency',
+            'preferred_consultation_date',
+            'additional_info',
+        ]);
+
+        $data['user_id'] = $user ? $user->id : null;
+        $data['status'] = 'pending'; // default
 
         $consultation = HiringConsultationRequest::create($data);
 
