@@ -27,7 +27,7 @@ class JobSeekerController extends Controller
             },
             'user',
             'waitingLists',
-            'jobApplications'
+            'jobApplications.postJob'
             ])->findOrFail($id);
         } else {
             // Otherwise, authenticate as JobSeeker
@@ -45,7 +45,7 @@ class JobSeekerController extends Controller
             },
             'user',
             'waitingLists',
-            'jobApplications'
+            'jobApplications.postJob'
             ])->findOrFail($jobSeeker->id);
         }
 
@@ -176,15 +176,18 @@ class JobSeekerController extends Controller
             return response()->json(['message' => 'Unauthorized'], 403);
         }
 
-        // Validate resume
+        // Validate resume (PDF/DOC/DOCX/image, max 5MB)
         $validator = Validator::make($request->all(), [
-            'resume' => 'required|mimes:pdf,doc,docx,jpeg,png,jpg',
+            'resume' => 'required|file|mimes:pdf,doc,docx,jpeg,png,jpg|max:5120',
+        ], [
+            'resume.mimes' => 'Resume must be a PDF, DOC, DOCX, JPG, or PNG file.',
+            'resume.max' => 'Resume file size must not exceed 5 MB.',
         ]);
 
         if ($validator->fails()) {
             return response()->json([
                 'status' => false,
-                'message' => 'Validation error',
+                'message' => $validator->errors()->first(),
                 'errors' => $validator->errors(),
             ], 422);
         }

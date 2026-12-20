@@ -14,7 +14,7 @@ use App\Http\Controllers\Api\Admin\JobSeeker\JobSeekerHiringRequestController;
 
 Route::prefix('auth/user')->group(function () { // Prefix for job seeker routes
     Route::post('register', [AuthUserController::class, 'register'])->name('user.register');
-    Route::post('login', [AuthUserController::class, 'login'])->name('user.login');
+    Route::post('login', [AuthUserController::class, 'login'])->middleware('throttle:10,1')->name('user.login');
     Route::post('/verify-otp', [AuthUserController::class, 'verifyOtp']);
     Route::post('/resend-otp', [AuthUserController::class, 'resendOtp']);
 
@@ -27,7 +27,7 @@ Route::prefix('auth/user')->group(function () { // Prefix for job seeker routes
 });
 
 
-Route::post('user/password/email', [UserPasswordResetController::class, 'sendResetLinkEmail']);
+Route::post('user/password/email', [UserPasswordResetController::class, 'sendResetLinkEmail'])->middleware('throttle:5,1');
 Route::post('user/password/reset', [UserPasswordResetController::class, 'reset']);
 
 
@@ -85,6 +85,28 @@ Route::prefix('user')->group(function () {
 
           Route::post('/hiring-consultation-requests', [HiringConsultationRequestController::class, 'store']);
             Route::get('/hiring-consultation-requests', [HiringConsultationRequestController::class, 'index']);
+
+        // Saved Jobs
+        Route::get('/saved-jobs', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'savedJobs']);
+        Route::post('/saved-jobs/toggle', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'toggleSavedJob']);
+
+        // Job Alerts
+        Route::get('/job-alerts', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'jobAlerts']);
+        Route::post('/job-alerts', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'storeJobAlert']);
+        Route::delete('/job-alerts/{id}', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'deleteJobAlert']);
+
+        // In-App Notifications
+        Route::get('/notifications', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'notifications']);
+        Route::post('/notifications/{id}/read', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'markNotificationRead']);
+        Route::post('/notifications/read-all', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'markAllNotificationsRead']);
+
+        // Settings
+        Route::get('/settings', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'getSettings']);
+        Route::put('/settings', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'updateSettings']);
+
+        // Employer Invoices
+        Route::get('/invoices', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'employerInvoices']);
+        Route::get('/invoices/{id}', [\App\Http\Controllers\Api\User\UserFeaturesController::class, 'employerInvoiceShow']);
 
 
 

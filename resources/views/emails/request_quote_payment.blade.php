@@ -136,9 +136,9 @@
 
         <!-- Footer -->
         <div class="footer">
-            <p>Need help? <a href="https://finesse-hosting.vercel.app/contact" style="color: #0073e6; text-decoration: none;">Contact Us</a>
+            <p>Need help? <a href="https://mustafiz.org/contact" style="color: #0073e6; text-decoration: none;">Contact Us</a>
             </p>
-            <p>Thank you for choosing <strong><a href="https://finesse-hosting.vercel.app/" style="color: #333; text-decoration: none;">Finesse Hosting</a></strong>.</p>
+            <p>Thank you for choosing <strong><a href="https://mustafiz.org/" style="color: #333; text-decoration: none;">Mustafiz Foundation</a></strong>.</p>
         </div>
         
     </div>

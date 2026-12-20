@@ -2,12 +2,21 @@
 
 
 return [
-    'paths' => ['api/*', 'sanctum/csrf-cookie'], // Add paths your frontend will call
-    'allowed_methods' => ['*'], // Allow all HTTP methods (GET, POST, etc.)
-    'allowed_origins' => ['*'], // Allow Vite's default URL
-    'allowed_origins_patterns' => [],
-    'allowed_headers' => ['*'], // Allow all headers
+    'paths' => ['api/*', 'sanctum/csrf-cookie'],
+    'allowed_methods' => ['*'],
+    'allowed_origins' => [
+        'https://mustafiz-foundation-job-portal.softwebsys.com',
+        'https://mustafiz-foundation-job-dashboard.softwebsys.com',
+        'https://job.mustafiz.org',
+        'https://mustafiz.org',
+        'http://localhost:3000',
+        'http://localhost:3001',
+    ],
+    'allowed_origins_patterns' => [
+        '#^https://.*\.vercel\.app$#',
+    ],
+    'allowed_headers' => ['*'],
     'exposed_headers' => [],
-    'max_age' => 0,
-    'supports_credentials' => true, // Set to true if using cookies or session-based auth
+    'max_age' => 86400,
+    'supports_credentials' => true,
 ];

@@ -45,6 +45,22 @@ class AuthUserController extends Controller
             return response()->json(['errors' => $validator->errors()], 400);
         }
 
+        // Reject placeholder / undeliverable email domains before creating user or sending OTP
+        $emailDomain = strtolower((string) substr(strrchr($request->email, '@'), 1));
+        $blockedDomains = ['example.com', 'example.org', 'example.net', 'test.com', 'localhost', 'invalid'];
+        if (
+            in_array($emailDomain, $blockedDomains, true) ||
+            str_ends_with($emailDomain, '.invalid') ||
+            str_ends_with($emailDomain, '.example')
+        ) {
+            return response()->json([
+                'message' => 'Please use a real, deliverable email address (example/test domains are not allowed).',
+                'errors' => [
+                    'email' => ['Please use a real, deliverable email address (example/test domains are not allowed).'],
+                ],
+            ], 422);
+        }
+
         $existingUser = User::where('email', $request->email)->first();
 
         if ($existingUser) {
@@ -212,25 +228,31 @@ class AuthUserController extends Controller
      */
     public function verifyOtp(Request $request)
     {
+        $cleanedOtp = preg_replace('/\D+/', '', (string) $request->input('otp', ''));
+        $request->merge(['otp' => $cleanedOtp]);
+
         $validator = Validator::make($request->all(), [
             'otp' => 'required|digits:6',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 400);
+            return response()->json([
+                'message' => 'Please enter a valid 6-digit OTP code.',
+                'errors' => $validator->errors(),
+            ], 400);
         }
 
         $user = auth()->user();
 
         if (!$user) {
-            return response()->json(['message' => 'Unauthorized.'], 401);
+            return response()->json(['message' => 'Unauthorized. Please sign in again to verify your OTP.'], 401);
         }
 
         if ($user->email_verified_at) {
             return response()->json(['message' => 'Email is already verified.'], 400);
         }
 
-        if (!$user->otp || $user->otp !== $request->otp) {
+        if (!$user->otp || !hash_equals((string) $user->otp, $cleanedOtp)) {
             return response()->json(['message' => 'Invalid OTP.'], 400);
         }
 
@@ -245,6 +267,29 @@ class AuthUserController extends Controller
             'otp' => null,
             'otp_expires_at' => null,
         ]);
+
+        // Send Welcome email
+        try {
+            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $dashboardPath = strtolower((string) $user->active_profile) === 'employer' ? '/employer' : '/dashboard';
+            Mail::to($user->email)->send(new \App\Mail\MustafizNotificationMail(
+                'Welcome to Mustafiz Foundation Job Portal',
+                'Your account is verified!',
+                [
+                    'Your email address has been verified and your Mustafiz Foundation account is now active.',
+                    'You can sign in to manage your profile, explore opportunities, and track your activity.',
+                ],
+                $user->name ?: 'there',
+                [
+                    'Account Role' => $user->active_profile ?: 'Member',
+                    'Email' => $user->email,
+                ],
+                'Go to Dashboard',
+                $frontendUrl . $dashboardPath
+            ));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Welcome mail failed: ' . $e->getMessage());
+        }
 
         return response()->json(['message' => 'Email verified successfully.'], 200);
     }
@@ -402,6 +447,28 @@ class AuthUserController extends Controller
         // Update the password
         $user->password = Hash::make($request->new_password);
         $user->save();
+
+        // Send password changed security email
+        try {
+            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            Mail::to($user->email)->send(new \App\Mail\MustafizNotificationMail(
+                'Your Mustafiz Foundation password was changed',
+                'Security Alert: Password Changed',
+                [
+                    'This is a confirmation that the password for your Mustafiz Foundation Job Portal account was just updated.',
+                    'If you did not make this change, please reset your password immediately and contact info@mustafiz.org.',
+                ],
+                $user->name ?: 'there',
+                [
+                    'Account' => $user->email,
+                    'Changed At' => now()->format('M d, Y h:i A') . ' UTC',
+                ],
+                'Reset Password',
+                $frontendUrl . '/forget-password'
+            ));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Password changed mail failed: ' . $e->getMessage());
+        }
 
         return response()->json([
             'success' => true,

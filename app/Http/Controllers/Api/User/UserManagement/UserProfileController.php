@@ -62,6 +62,7 @@ class UserProfileController extends Controller
                 'id' => $user->id,
                 'name' => $user->name,
                 'email' => $user->email,
+                'phone_number' => $user->phone_number,
                 'active_profile' => $user->active_profile,
                 'profile_picture' => $user->profile_picture,
                 'country' => $user->country,
@@ -88,9 +89,15 @@ class UserProfileController extends Controller
     {
         $user = Auth::user(); // Get authenticated user
 
-        // Validate user fields (name, profile picture, address)
+        // Sync post_code alias into zip_code so either field persists consistently
+        if (!$request->filled('zip_code') && $request->filled('post_code')) {
+            $request->merge(['zip_code' => trim((string) $request->input('post_code'))]);
+        }
+
+        // Validate user fields (name, phone_number, profile picture, address)
         $basicValidator = Validator::make($request->all(), [
             'name' => 'nullable|string|max:255',
+            'phone_number' => 'nullable|string|max:30',
             'profile_picture' => 'nullable|image|max:2048',
 
             // Address fields
@@ -100,6 +107,7 @@ class UserProfileController extends Controller
             'region' => 'nullable|string|max:100',
             'street_address' => 'nullable|string|max:255',
             'zip_code' => 'nullable|string|max:20',
+            'post_code' => 'nullable|string|max:20',
         ]);
 
         if ($basicValidator->fails()) {
@@ -109,6 +117,7 @@ class UserProfileController extends Controller
         // Update user fields if present
         $user->fill($request->only([
             'name',
+            'phone_number',
             'country',
             'state',
             'city',
@@ -154,6 +163,7 @@ class UserProfileController extends Controller
                 'id' => $user->id,
                 'name' => $user->name,
                 'email' => $user->email,
+                'phone_number' => $user->phone_number,
                 'active_profile' => $user->active_profile,
                 'profile_picture' => $user->profile_picture,
                 'country' => $user->country,
@@ -246,6 +256,7 @@ class UserProfileController extends Controller
                     'id' => $user->id,
                     'name' => $user->name,
                     'email' => $user->email,
+                    'phone_number' => $user->phone_number,
                     'active_profile' => $user->active_profile,
                     'profile_picture' => $user->profile_picture,
                     'country' => $user->country,
@@ -277,6 +288,7 @@ class UserProfileController extends Controller
                 'name' => 'nullable|string|max:255',
                 'profile_picture' => 'nullable|string',
                 'company_name' => 'nullable|string|max:255',
+                'company_type' => 'nullable|string|max:100',
                 'industry' => 'nullable|string|max:255',
                 'website' => 'nullable|string|max:255',
                 'company_size' => 'nullable|string|max:50',
@@ -299,6 +311,7 @@ class UserProfileController extends Controller
                 'name',
                 'profile_picture',
                 'company_name',
+                'company_type',
                 'industry',
                 'website',
                 'company_size',
@@ -320,6 +333,7 @@ class UserProfileController extends Controller
                     'id' => $user->id,
                     'name' => $user->name,
                     'email' => $user->email,
+                    'phone_number' => $user->phone_number,
                     'active_profile' => $user->active_profile,
                     'profile_picture' => $user->profile_picture,
                     'country' => $user->country,

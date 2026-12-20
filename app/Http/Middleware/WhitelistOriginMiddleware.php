@@ -16,41 +16,37 @@ class WhitelistOriginMiddleware
      */
     public function handle($request, Closure $next)
     {
-
-
-        $allowedAllOrigin = AllowedOrigin::where('origin_url', '*')->exists();
-        if($allowedAllOrigin){
+        // Let HandleCors answer preflight requests immediately without hitting the DB
+        if ($request->isMethod('OPTIONS')) {
             return $next($request);
         }
 
+        $allowedOrigins = \Illuminate\Support\Facades\Cache::remember('allowed_origins_list', 300, function () {
+            return AllowedOrigin::pluck('origin_url')->toArray();
+        });
+
+        if (in_array('*', $allowedOrigins, true)) {
+            return $next($request);
+        }
 
         // Get the 'Origin' header from the request
         $origin = $request->header('Origin');
 
-        // If the origin is empty, check if there is a wildcard (empty string) in the allowed origins
+        // If the origin is empty, check if 'postman' (empty origin) is allowed
         if ($origin === '' || $origin === null) {
-            // Check if there's an empty string '' in the allowed origins
-            $allowedOrigin = AllowedOrigin::where('origin_url', 'postman')->exists();
-
-            // If empty origin is not allowed in the database, return a 403 response
-            if (!$allowedOrigin) {
+            if (!in_array('postman', $allowedOrigins, true)) {
                 return response()->json([
                     'message' => 'Access denied. Empty origin is not allowed.',
                 ], 403);
             }
         } else {
-            // Check if the origin exists in the database for non-empty origins
-            $allowedOrigin = AllowedOrigin::where('origin_url', $origin)->exists();
-
-            // If the origin is not allowed, return a 403 response
-            if (!$allowedOrigin) {
+            if (!in_array($origin, $allowedOrigins, true)) {
                 return response()->json([
                     'message' => 'Access denied. Your origin is not allowed.',
                 ], 403);
             }
         }
 
-        // If the origin is allowed, proceed with the request
         return $next($request);
     }
 }

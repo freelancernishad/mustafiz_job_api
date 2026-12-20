@@ -18,46 +18,83 @@ class JobCategoryController extends Controller
 
  public function getIndustryCategories(Request $request)
 {
+    $isAdmin = auth('admin')->check();
+
     // Base query for parent categories
     $query = JobCategory::query()
         ->withCount([
             'appliedJobs' => function ($q) {
                 $q->where('status', 'approved');
             },
-            'categories as children_count' // count child categories for each parent
+            'categories as children_count' => function ($q) use ($isAdmin) {
+                if (!$isAdmin) {
+                    $q->where('status', 'active');
+                }
+            },
         ])
-        ->with('categories'); // eager load children
+        ->with(['categories' => function ($q) use ($isAdmin) {
+            if (!$isAdmin) {
+                $q->where('status', 'active');
+            }
+        }]);
 
     // Filters
-    if ($request->has('name')) {
+    if ($request->filled('name')) {
         $query->where('name', 'like', '%' . $request->name . '%');
     }
 
-    if ($request->has('status')) {
+    if ($request->filled('status')) {
         $query->where('status', $request->status);
+    } elseif (!$isAdmin) {
+        $query->where('status', 'active');
     }
 
     // Only fetch parent categories
     $query->whereNull('parent_id')->latest();
 
     // Pagination for admin, otherwise get all
-    if (auth('admin')->check()) {
+    if ($isAdmin) {
         $perPage = $request->input('per_page', 1000);
         $jobCategories = $query->paginate($perPage);
+        $parentCollection = $jobCategories->getCollection();
     } else {
         $jobCategories = $query->get();
+        $parentCollection = $jobCategories;
     }
 
-    // Total stats
-    $totalParents = JobCategory::whereNull('parent_id')->count();
-    $totalChildren = JobCategory::whereNotNull('parent_id')->count();
-    $totalCategories = JobCategory::count();
+    // Attach real open posted jobs count per subcategory (single query)
+    $openJobCounts = \App\Models\PostJob::where('status', 'open')
+        ->selectRaw('category, COUNT(*) as cnt')
+        ->groupBy('category')
+        ->pluck('cnt', 'category')
+        ->toArray();
+
+    foreach ($parentCollection as $parent) {
+        foreach ($parent->categories as $child) {
+            $child->open_jobs_count = (int) ($openJobCounts[$child->name] ?? 0);
+        }
+    }
+
+    // Single source of truth counts matching the rendered tree (excluding orphan children)
+    $parentIds = JobCategory::whereNull('parent_id')->pluck('id');
+    $totalParents = $parentIds->count();
+    $totalChildren = JobCategory::whereIn('parent_id', $parentIds)->count();
+    $orphanCount = JobCategory::whereNotNull('parent_id')->whereNotIn('parent_id', $parentIds)->count();
+    $totalActive = JobCategory::where(function ($q) use ($parentIds) {
+        $q->whereNull('parent_id')->orWhereIn('parent_id', $parentIds);
+    })->where('status', 'active')->count();
+    $totalInactive = JobCategory::where(function ($q) use ($parentIds) {
+        $q->whereNull('parent_id')->orWhereIn('parent_id', $parentIds);
+    })->where('status', '!=', 'active')->count();
 
     return response()->json([
         'totals' => [
             'industries' => $totalParents,
             'categories' => $totalChildren,
-            'total' => $totalCategories,
+            'total' => $totalParents + $totalChildren,
+            'active' => $totalActive,
+            'inactive' => $totalInactive,
+            'orphans' => $orphanCount,
         ],
         'data' => $jobCategories
     ], 200);
@@ -67,6 +104,8 @@ class JobCategoryController extends Controller
 
     public function getJobCategories(Request $request)
     {
+        $isAdmin = auth('admin')->check();
+
         // Apply filters if provided
         $query = JobCategory::query()->withCount([
             'appliedJobs' => function ($query) {
@@ -75,17 +114,19 @@ class JobCategoryController extends Controller
         ]);
 
         // Filter by category name
-        if ($request->has('name')) {
+        if ($request->filled('name')) {
             $query->where('name', 'like', '%' . $request->name . '%');
         }
 
-        // Filter by status
-        if ($request->has('status')) {
+        // Filter by status (public dropdowns only return active categories)
+        if ($request->filled('status')) {
             $query->where('status', $request->status);
+        } elseif (!$isAdmin) {
+            $query->where('status', 'active');
         }
 
         // Filter by parent_id if provided
-        if ($request->has('parent_id')) {
+        if ($request->filled('parent_id')) {
             $query->where('parent_id', $request->parent_id);
         } else {
             // Only include categories where parent_id is null
@@ -96,7 +137,7 @@ class JobCategoryController extends Controller
         $query->latest(); // Equivalent to orderBy('created_at', 'desc')
 
         // Check if the user is authenticated with the 'admin' guard
-        if (auth('admin')->check()) {
+        if ($isAdmin) {
             $perPage = $request->input('per_page', 10); // Default to 10 if not provided
             $jobCategories = $query->paginate($perPage);
         } else {
@@ -153,14 +194,16 @@ class JobCategoryController extends Controller
      */
     public function updateJobCategory(Request $request, $category_id)
     {
-        // Find the job category
-        $jobCategory = JobCategory::where('category_id', $category_id)->firstOrFail();
+        // Support lookup by either numeric id or UUID category_id
+        $jobCategory = JobCategory::where('id', $category_id)
+            ->orWhere('category_id', $category_id)
+            ->firstOrFail();
 
         // Validate incoming request data
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255|unique:job_categories,name,' . $jobCategory->id,
             'parent_id' => 'nullable|exists:job_categories,id',
-            'hourly_rate' => 'nullable|numeric|min:0', // 🆕 Validate hourly_rate
+            'hourly_rate' => 'nullable|numeric|min:0',
         ]);
 
         if ($validator->fails()) {
@@ -171,17 +214,20 @@ class JobCategoryController extends Controller
             ], 422);
         }
 
-        // Update job category
-        $jobCategory->update([
-            'name' => $request->name,
-            'parent_id' => $request->parent_id,
-            'hourly_rate' => $request->hourly_rate, // 🆕 Update hourly_rate
-        ]);
+        // Only update fields that were sent so parent_id/hourly_rate aren't wiped on rename
+        $updateData = ['name' => $request->name];
+        if ($request->has('parent_id')) {
+            $updateData['parent_id'] = $request->parent_id;
+        }
+        if ($request->has('hourly_rate')) {
+            $updateData['hourly_rate'] = $request->hourly_rate;
+        }
+        $jobCategory->update($updateData);
 
         return response()->json([
             'status' => true,
             'message' => 'Job category updated successfully!',
-            'job_category' => $jobCategory,
+            'job_category' => $jobCategory->fresh(),
         ], 200);
     }
 
@@ -190,7 +236,10 @@ class JobCategoryController extends Controller
      */
     public function deleteJobCategory($category_id)
     {
-        $jobCategory = JobCategory::with('categories')->findOrFail($category_id);
+        $jobCategory = JobCategory::with('categories')
+            ->where('id', $category_id)
+            ->orWhere('category_id', $category_id)
+            ->firstOrFail();
 
         // Recursively delete child categories
         $this->deleteChildCategories($jobCategory);
@@ -221,5 +270,104 @@ class JobCategoryController extends Controller
         $jobCategory = JobCategory::findOrFail($category_id);
 
         return response()->json($jobCategory, 200);
+    }
+
+    /**
+     * Preview merging a duplicate category into a canonical target category.
+     */
+    public function mergePreview(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'source_id' => 'required|exists:job_categories,id',
+            'target_id' => 'required|exists:job_categories,id|different:source_id',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $source = JobCategory::findOrFail($request->source_id);
+        $target = JobCategory::findOrFail($request->target_id);
+
+        $affectedJobs = \App\Models\PostJob::where('category', $source->name)->count();
+        $affectedApps = \App\Models\AppliedJob::where('job_category_id', $source->id)
+            ->orWhere('category', $source->name)
+            ->count();
+
+        return response()->json([
+            'status' => true,
+            'source' => ['id' => $source->id, 'name' => $source->name, 'status' => $source->status],
+            'target' => ['id' => $target->id, 'name' => $target->name, 'status' => $target->status],
+            'impact' => [
+                'post_jobs_to_reassign' => $affectedJobs,
+                'applied_jobs_to_reassign' => $affectedApps,
+            ],
+        ], 200);
+    }
+
+    /**
+     * Execute merging a duplicate category into a canonical target category.
+     * Requires explicit confirm=true to prevent accidental merges.
+     */
+    public function mergeCategories(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'source_id' => 'required|exists:job_categories,id',
+            'target_id' => 'required|exists:job_categories,id|different:source_id',
+            'confirm' => 'required|accepted',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'status' => false,
+                'message' => $validator->errors()->first(),
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $source = JobCategory::findOrFail($request->source_id);
+        $target = JobCategory::findOrFail($request->target_id);
+
+        $result = \Illuminate\Support\Facades\DB::transaction(function () use ($source, $target) {
+            $jobsUpdated = \App\Models\PostJob::where('category', $source->name)
+                ->update(['category' => $target->name]);
+
+            $appsUpdated = \App\Models\AppliedJob::where('job_category_id', $source->id)
+                ->orWhere('category', $source->name)
+                ->update([
+                    'job_category_id' => $target->id,
+                    'category' => $target->name,
+                ]);
+
+            $sourceName = $source->name;
+            $sourceId = $source->id;
+            $source->status = 'inactive';
+            $source->save();
+
+            \Illuminate\Support\Facades\Log::info('Category merged (audit)', [
+                'admin_id' => auth('admin')->id(),
+                'source_id' => $sourceId,
+                'source_name' => $sourceName,
+                'target_id' => $target->id,
+                'target_name' => $target->name,
+                'post_jobs_reassigned' => $jobsUpdated,
+                'applied_jobs_reassigned' => $appsUpdated,
+            ]);
+
+            return [
+                'post_jobs_reassigned' => $jobsUpdated,
+                'applied_jobs_reassigned' => $appsUpdated,
+            ];
+        });
+
+        return response()->json([
+            'status' => true,
+            'message' => "Merged '{$source->name}' into '{$target->name}'. Source marked inactive.",
+            'audit' => $result,
+        ], 200);
     }
 }

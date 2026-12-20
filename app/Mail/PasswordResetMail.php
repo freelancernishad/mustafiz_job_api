@@ -33,7 +33,8 @@ class PasswordResetMail extends Mailable
      */
     public function build()
     {
-        return $this->view('emails.password_reset')
-                    ->subject('Password Reset Request');
+        return $this->replyTo('info@mustafiz.org', 'Mustafiz Foundation')
+                    ->view('emails.password_reset')
+                    ->subject('Reset your Mustafiz Foundation password');
     }
 }

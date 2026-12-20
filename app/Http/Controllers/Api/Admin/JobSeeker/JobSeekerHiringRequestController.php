@@ -22,11 +22,16 @@ class JobSeekerHiringRequestController extends Controller
     // Get all HiringRequests with related JobSeekers
 public function index(Request $request)
 {
-    $perPage = $request->input('per_page', 10);
+    $perPage = (int) $request->input('per_page', 10);
+    if ($perPage < 1 || $perPage > 100) {
+        $perPage = 10;
+    }
     $status = $request->input('status');
+    $search = trim((string) $request->input('search', ''));
     $userId = $request->input('user_id');
-    $sortBy = $request->input('sort_by', 'created_at');
-    $sortOrder = $request->input('sort_order', 'desc');
+    $allowedSorts = ['created_at', 'updated_at', 'id', 'status'];
+    $sortBy = in_array($request->input('sort_by'), $allowedSorts, true) ? $request->input('sort_by') : 'created_at';
+    $sortOrder = strtolower((string) $request->input('sort_order', 'desc')) === 'asc' ? 'asc' : 'desc';
 
     $query = HiringRequest::with([
         'AssignedJobSeekers' => function ($query) {
@@ -36,8 +41,18 @@ public function index(Request $request)
         }
     ]);
 
-    if (!empty($status)) {
+    if (!empty($status) && $status !== 'all') {
         $query->where('status', $status);
+    }
+
+    if ($search !== '') {
+        $query->where(function ($q) use ($search) {
+            $q->where('name', 'like', '%' . $search . '%')
+              ->orWhere('email', 'like', '%' . $search . '%')
+              ->orWhere('selected_industry', 'like', '%' . $search . '%')
+              ->orWhere('reason_for_hire', 'like', '%' . $search . '%')
+              ->orWhere('id', $search);
+        });
     }
 
     if (auth()->guard('admin')->check()) {
@@ -256,6 +271,54 @@ public function show($id)
             $postJob->save();
         }
 
+        // Notify employer and assigned job seekers
+        try {
+            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $assignedNames = [];
+            foreach ($request->job_seekers as $entry) {
+                $seeker = JobSeeker::with('user')->find($entry['id']);
+                if ($seeker && $seeker->user && $seeker->user->email) {
+                    $assignedNames[] = $seeker->user->name ?: $seeker->user->email;
+                    \Illuminate\Support\Facades\Mail::to($seeker->user->email)->send(new \App\Mail\MustafizNotificationMail(
+                        'You have been assigned to Hiring Request #' . $hiringRequest->id,
+                        'New Assignment Confirmed',
+                        [
+                            'Congratulations! You have been assigned to a hiring request through Mustafiz Foundation.',
+                            'Please log in to your dashboard to review assignment details.',
+                        ],
+                        $seeker->user->name ?: 'there',
+                        [
+                            'Request ID' => '#' . $hiringRequest->id,
+                            'Rate' => '$' . number_format((float) $entry['hourly_rate'], 2) . '/hr',
+                            'Hours' => (string) $entry['total_hours'],
+                            'Total' => '$' . number_format((float) $entry['total_amount'], 2),
+                        ],
+                        'View Dashboard',
+                        $frontendUrl . '/dashboard'
+                    ));
+                }
+            }
+            if ($hiringRequest->email && !empty($assignedNames)) {
+                \Illuminate\Support\Facades\Mail::to($hiringRequest->email)->send(new \App\Mail\MustafizNotificationMail(
+                    'Worker assigned to Hiring Request #' . $hiringRequest->id,
+                    'Candidate Assigned',
+                    [
+                        'A candidate has been assigned to your hiring request #' . $hiringRequest->id . '.',
+                    ],
+                    $hiringRequest->name ?: 'there',
+                    [
+                        'Request ID' => '#' . $hiringRequest->id,
+                        'Assigned Candidate(s)' => implode(', ', $assignedNames),
+                        'Status' => 'Assigned',
+                    ],
+                    'View Candidates',
+                    $frontendUrl . '/employer/candidates'
+                ));
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Assign worker mail failed: ' . $e->getMessage());
+        }
+
         return response()->json([
             'message' => 'JobSeekers assigned and applications approved successfully!',
             'hiring_request' => $hiringRequest
@@ -283,6 +346,18 @@ public function show($id)
         $hasAssigned = $hiringRequest->jobSeekers()->wherePivot('status', 'assigned')->exists();
 
         if (!$hasAssigned) {
+            // Revert HiringRequest and its PostJob back to pending/open when no assigned workers remain
+            if ($hiringRequest->status === 'assigned') {
+                $hiringRequest->status = 'pending';
+                $hiringRequest->save();
+            }
+
+            $postJob = PostJob::where('hiring_request_id', $hiringRequest->id)->first();
+            if ($postJob && $postJob->status === 'assigned') {
+                $postJob->status = 'open';
+                $postJob->save();
+            }
+
             // Get the AppliedJob related to this post job and job seeker
             $appliedJob = AppliedJob::whereHas('postJob', function ($query) use ($hiringRequestId) {
                 $query->where('hiring_request_id', $hiringRequestId);
@@ -292,6 +367,49 @@ public function show($id)
                 $appliedJob->status = 'released';
                 $appliedJob->save();
             }
+        }
+
+        // Notify employer and released job seeker
+        try {
+            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $seeker = JobSeeker::with('user')->find($jobSeekerId);
+            if ($seeker && $seeker->user && $seeker->user->email) {
+                \Illuminate\Support\Facades\Mail::to($seeker->user->email)->send(new \App\Mail\MustafizNotificationMail(
+                    'Assignment update: Hiring Request #' . $hiringRequest->id,
+                    'Assignment Released',
+                    [
+                        'Your assignment on hiring request #' . $hiringRequest->id . ' has been released by the admin team.',
+                        'You remain available for future opportunities on Mustafiz Foundation Job Portal.',
+                    ],
+                    $seeker->user->name ?: 'there',
+                    [
+                        'Request ID' => '#' . $hiringRequest->id,
+                        'Status' => 'Released',
+                    ],
+                    'Browse Jobs',
+                    $frontendUrl . '/jobs'
+                ));
+            }
+            if ($hiringRequest->email) {
+                \Illuminate\Support\Facades\Mail::to($hiringRequest->email)->send(new \App\Mail\MustafizNotificationMail(
+                    'Worker released from Hiring Request #' . $hiringRequest->id,
+                    'Candidate Released',
+                    [
+                        'A candidate assignment on hiring request #' . $hiringRequest->id . ' has been released.',
+                        'Current request status: ' . ucfirst((string) $hiringRequest->status) . '.',
+                    ],
+                    $hiringRequest->name ?: 'there',
+                    [
+                        'Request ID' => '#' . $hiringRequest->id,
+                        'Candidate' => $seeker?->user?->name ?: ('Seeker #' . $jobSeekerId),
+                        'Request Status' => ucfirst((string) $hiringRequest->status),
+                    ],
+                    'View Candidates',
+                    $frontendUrl . '/employer/candidates'
+                ));
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Release worker mail failed: ' . $e->getMessage());
         }
 
         return response()->json([
@@ -385,6 +503,23 @@ public function show($id)
             });
         }
         $availableJobSeekers = $query->paginate($perPage);
+
+        // Fallback: if strict approved-category matching returns no seekers, list unassigned seekers
+        if ($availableJobSeekers->total() === 0) {
+            $fallbackQuery = JobSeeker::with('user');
+            if ($request->filled('hiring_request_id')) {
+                $assignedIds = \DB::table('hiring_request_job_seeker')
+                    ->join('hiring_requests', 'hiring_request_job_seeker.hiring_request_id', '=', 'hiring_requests.id')
+                    ->where('hiring_requests.status', '!=', 'completed')
+                    ->where('hiring_request_job_seeker.status', 'assigned')
+                    ->pluck('job_seeker_id')
+                    ->toArray();
+                if (!empty($assignedIds)) {
+                    $fallbackQuery->whereNotIn('id', $assignedIds);
+                }
+            }
+            $availableJobSeekers = $fallbackQuery->paginate($perPage);
+        }
 
         // Transform each JobSeeker to include all attributes (including appends)
         $availableJobSeekers->getCollection()->transform(function ($jobSeekerModel) {

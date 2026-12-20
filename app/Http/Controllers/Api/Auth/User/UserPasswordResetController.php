@@ -36,7 +36,8 @@ class UserPasswordResetController extends Controller
         }
 
         $email = $request->input('email');
-        $resetUrlBase = $request->input('redirect_url');
+        $frontendUrl = rtrim((string) env('FRONTEND_URL', ''), '/');
+        $resetUrlBase = $frontendUrl ? ($frontendUrl . '/reset-password') : $request->input('redirect_url');
 
         // Find the user by email
         $user = User::where('email', $email)->first();

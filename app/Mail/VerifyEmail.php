@@ -38,7 +38,8 @@ class VerifyEmail extends Mailable
      public function build()
      {
          return $this->from(config('mail.from.address'), config('mail.from.name'))
-                     ->subject('Email Verification Required')
+                     ->replyTo('info@mustafiz.org', 'Mustafiz Foundation')
+                     ->subject('Verify your Mustafiz Foundation email address')
                      ->view('emails.verify')
                      ->with([
                          'user' => $this->user,

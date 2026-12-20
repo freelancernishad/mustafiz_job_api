@@ -22,8 +22,10 @@ class OtpNotification  extends Mailable
     public function build()
     {
         return $this->from(config('mail.from.address'), config('mail.from.name'))
-                    ->subject('Your OTP Code')
+                    ->replyTo('info@mustafiz.org', 'Mustafiz Foundation')
+                    ->subject('Your Mustafiz Foundation verification code')
                     ->view('emails.otp')
+                    ->text('emails.otp_text')
                     ->with([
                         'otp' => $this->otp,
                     ]);

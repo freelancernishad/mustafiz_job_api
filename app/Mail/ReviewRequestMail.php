@@ -21,7 +21,8 @@ class ReviewRequestMail extends Mailable
 
     public function build()
     {
-        return $this->subject('Review Your Job Seekers')
+        return $this->replyTo('info@mustafiz.org', 'Mustafiz Foundation')
+                    ->subject('Review candidates for your Mustafiz Foundation hiring request')
                     ->view('emails.review_request')
                     ->with([
                         'name' => $this->HiringRequest->name,

@@ -140,13 +140,43 @@ class JobApplicationController extends Controller
             ], 422);
         }
 
-        $appliedJob = $this->hiringRequestQuery()->findOrFail($jobApplicationId);
+        $appliedJob = $this->hiringRequestQuery()->with(['jobSeeker.user', 'postJob'])->findOrFail($jobApplicationId);
 
         $appliedJob->status = $request->status;
         $appliedJob->review_comments = $request->review_comments;
         $appliedJob->admin_id = Auth::guard('admin')->id();
 
         $appliedJob->save();
+
+        // Send job application status update email
+        try {
+            $recipientEmail = $appliedJob->email ?: $appliedJob->jobSeeker?->user?->email;
+            $recipientName = $appliedJob->name ?: $appliedJob->jobSeeker?->user?->name ?: 'there';
+            if ($recipientEmail && in_array($request->status, ['approved', 'rejected'], true)) {
+                $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+                $jobTitle = $appliedJob->postJob?->title ?: ($appliedJob->category ?: 'Job Application');
+                $isApproved = $request->status === 'approved';
+                \Illuminate\Support\Facades\Mail::to($recipientEmail)->send(new \App\Mail\MustafizNotificationMail(
+                    'Application update: ' . $jobTitle . ' (' . ucfirst($request->status) . ')',
+                    $isApproved ? 'Job Application Approved' : 'Job Application Status Update',
+                    [
+                        $isApproved
+                            ? 'Congratulations! Your application for ' . $jobTitle . ' has been approved.'
+                            : 'Thank you for applying for ' . $jobTitle . '. After review, we are unable to move forward at this time.',
+                        $request->review_comments ? ('Reviewer note: ' . $request->review_comments) : 'Log in to your dashboard to view your application status.',
+                    ],
+                    $recipientName,
+                    [
+                        'Position' => $jobTitle,
+                        'Status' => ucfirst($request->status),
+                    ],
+                    'View My Applications',
+                    $frontendUrl . '/dashboard'
+                ));
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Job application status mail failed: ' . $e->getMessage());
+        }
 
         return response()->json([
             'status' => true,

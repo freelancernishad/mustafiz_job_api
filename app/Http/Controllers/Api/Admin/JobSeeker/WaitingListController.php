@@ -116,13 +116,42 @@ class WaitingListController extends Controller
             ], 422);
         }
 
-        $appliedJob = AppliedJob::where('job_type', 'waiting_list')->findOrFail($jobApplicationId);
+        $appliedJob = AppliedJob::with('jobSeeker.user')->where('job_type', 'waiting_list')->findOrFail($jobApplicationId);
 
         $appliedJob->status = $request->status;
         $appliedJob->review_comments = $request->review_comments;
         $appliedJob->admin_id = Auth::guard('admin')->id();
 
         $appliedJob->save();
+
+        // Send waiting list status update email
+        try {
+            $recipientEmail = $appliedJob->email ?: $appliedJob->jobSeeker?->user?->email;
+            $recipientName = $appliedJob->name ?: $appliedJob->jobSeeker?->user?->name ?: 'there';
+            if ($recipientEmail && in_array($request->status, ['approved', 'rejected'], true)) {
+                $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+                $isApproved = $request->status === 'approved';
+                \Illuminate\Support\Facades\Mail::to($recipientEmail)->send(new \App\Mail\MustafizNotificationMail(
+                    'Waiting list update: ' . ($appliedJob->category ?: 'Application') . ' (' . ucfirst($request->status) . ')',
+                    $isApproved ? 'Waiting List Application Approved' : 'Waiting List Application Update',
+                    [
+                        $isApproved
+                            ? 'Great news! Your waiting list request has been approved by our team.'
+                            : 'Your waiting list request has been reviewed and was not approved at this time.',
+                        $request->review_comments ? ('Reviewer note: ' . $request->review_comments) : 'Log in to your dashboard to view full details.',
+                    ],
+                    $recipientName,
+                    [
+                        'Category' => $appliedJob->category ?: 'Not specified',
+                        'Status' => ucfirst($request->status),
+                    ],
+                    'Open Dashboard',
+                    $frontendUrl . '/dashboard'
+                ));
+            }
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Waiting list status mail failed: ' . $e->getMessage());
+        }
 
         return response()->json([
             'status' => true,

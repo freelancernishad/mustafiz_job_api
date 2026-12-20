@@ -111,7 +111,7 @@ class HiringRequestController extends Controller
             'user_id' => $user->id,
             'name' => $user->name,
             'email' => $user->email,
-            'phone' => $user->phone,
+            'phone' => $user->phone_number ?: $user->phone,
             'selected_industry' => $request->selected_industry,
             'selected_categories' => $request->selected_categories,
             'job_descriptions' => $request->job_descriptions,
@@ -134,6 +134,47 @@ class HiringRequestController extends Controller
             'mix_yearly_salary' => $request->mix_yearly_salary,
 
         ]);
+
+        // Notify employer and admin
+        try {
+            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $categorySummary = collect($request->selected_categories ?? [])
+                ->map(fn ($c) => is_array($c) ? ($c['name'] ?? '') : (string) $c)
+                ->filter()
+                ->implode(', ') ?: 'Not specified';
+            $details = [
+                'Request ID' => '#' . $hiringRequest->id,
+                'Industry' => $hiringRequest->selected_industry ?: 'Not specified',
+                'Categories' => $categorySummary,
+                'Model' => $hiringRequest->model_name ?: 'Standard',
+                'Status' => 'Pending',
+            ];
+
+            \Illuminate\Support\Facades\Mail::to($user->email)->send(new \App\Mail\MustafizNotificationMail(
+                'Hiring request received (#' . $hiringRequest->id . ')',
+                'Hiring Request Received',
+                [
+                    'Thank you for submitting your hiring request with Mustafiz Foundation.',
+                    'Our staffing team has received your request and will review available candidates shortly.',
+                ],
+                $user->name ?: 'there',
+                $details,
+                'View Hiring Requests',
+                $frontendUrl . '/employer'
+            ));
+
+            \Illuminate\Support\Facades\Mail::to('info@mustafiz.org')->send(new \App\Mail\MustafizNotificationMail(
+                'New Hiring Request #' . $hiringRequest->id . ' from ' . ($user->name ?: $user->email),
+                'New Hiring Request Submitted',
+                [
+                    'A new employer hiring request has been submitted on the Mustafiz Foundation Job Portal.',
+                ],
+                'Admin Team',
+                array_merge(['Employer' => $user->name . ' (' . $user->email . ')'], $details)
+            ));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Hiring request mail failed: ' . $e->getMessage());
+        }
 
         return response()->json([
             'status' => true,

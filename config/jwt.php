@@ -101,7 +101,7 @@ return [
     |
     */
 
-    'ttl' => env('JWT_TTL', 43200),
+    'ttl' => env('JWT_TTL', 43200) !== null ? (int) env('JWT_TTL', 43200) : null,
 
     /*
     |--------------------------------------------------------------------------
@@ -120,7 +120,7 @@ return [
     |
     */
 
-    'refresh_ttl' => env('JWT_REFRESH_TTL', 525600),
+    'refresh_ttl' => env('JWT_REFRESH_TTL', 525600) !== null ? (int) env('JWT_REFRESH_TTL', 525600) : null,
 
     /*
     |--------------------------------------------------------------------------

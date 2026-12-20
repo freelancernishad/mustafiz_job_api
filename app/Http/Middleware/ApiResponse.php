@@ -18,8 +18,8 @@ class ApiResponse
     public function handle(Request $request, Closure $next)
     {
 
-        // Skip ApiResponse middleware for the /files/{path} route
-        if ($request->is('files/*')) {
+        // Skip ApiResponse middleware for OPTIONS preflight and /files/{path} routes
+        if ($request->isMethod('OPTIONS') || $request->is('files/*')) {
 
             return $next($request);
         }

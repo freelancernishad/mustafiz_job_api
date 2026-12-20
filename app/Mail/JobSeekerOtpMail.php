@@ -20,7 +20,8 @@ class JobSeekerOtpMail extends Mailable
 
     public function build()
     {
-        return $this->subject('Your Profile verification code')
+        return $this->replyTo('info@mustafiz.org', 'Mustafiz Foundation')
+                    ->subject('Your Mustafiz Foundation profile verification code')
                     ->view('emails.job_seeker_otp')
                     ->with(['otp' => $this->otp]);
     }

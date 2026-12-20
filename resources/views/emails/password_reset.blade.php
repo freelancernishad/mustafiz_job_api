@@ -1,74 +1,38 @@
-<!DOCTYPE html>
-<html>
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Password Reset</title>
-    <style>
-        body {
-            font-family: Arial, sans-serif;
-            background-color: #f4f4f4;
-            margin: 0;
-            padding: 0;
-        }
-        .container {
-            width: 90%;
-            max-width: 600px;
-            margin: 0 auto;
-            background: #ffffff;
-            padding: 20px;
-            border-radius: 8px;
-            box-shadow: 0 0 10px rgba(0,0,0,0.1);
-        }
-        .header {
-            background: #007bff;
-            color: #ffffff;
-            padding: 20px;
-            text-align: center;
-            border-radius: 8px 8px 0 0;
-        }
-        .content {
-            padding: 20px;
-            line-height: 1.6;
-        }
-        .button {
-            display: inline-block;
-            padding: 10px 20px;
-            font-size: 16px;
-            color: #ffffff !important;
-            background-color: #007bff;
-            text-decoration: none;
-            border-radius: 5px;
-            text-align: center;
-            margin-top: 10px;
-        }
-        .footer {
-            text-align: center;
-            padding: 10px;
-            background: #f1f1f1;
-            border-radius: 0 0 8px 8px;
-        }
-        .footer p {
-            margin: 0;
-            color: #888888;
-        }
-    </style>
-</head>
-<body>
-    <div class="container">
-        <div class="header">
-            <h1>Password Reset Request</h1>
-        </div>
-        <div class="content">
-            <p>Hello {{ $user->name }},</p>
-            <p>We received a request to reset your password. Click the button below to set a new password:</p>
-            <a href="{{ $resetUrl }}" class="button" >Reset Password</a>
-            <p>If you did not request this change, please ignore this email.</p>
-            <p>Best regards,<br>The Team</p>
-        </div>
-        <div class="footer">
-            <p>&copy; {{ date('Y') }} Your Company. All rights reserved.</p>
-        </div>
-    </div>
-</body>
-</html>
+@extends('emails.layouts.mustafiz')
+
+@section('title', 'Reset your Mustafiz Foundation password')
+@section('preheader', 'Reset your Mustafiz Foundation Job Portal password using the link inside.')
+@section('heading', 'Reset your password')
+
+@section('content')
+    <p style="margin:0 0 16px 0;">Hello {{ $user->name ?? 'there' }},</p>
+
+    <p style="margin:0 0 24px 0;">
+        We received a request to reset the password for your <strong>Mustafiz Foundation Job Portal</strong> account.
+        Click the button below to choose a new password.
+    </p>
+
+    <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="margin:24px 0;">
+        <tr>
+            <td align="center" style="border-radius:6px;background-color:#0f5132;">
+                <a href="{{ $resetUrl }}" target="_blank" style="display:inline-block;padding:13px 28px;font-size:15px;font-weight:700;color:#ffffff;text-decoration:none;border-radius:6px;">
+                    Reset Password
+                </a>
+            </td>
+        </tr>
+    </table>
+
+    <p style="margin:0 0 12px 0;font-size:14px;font-weight:600;color:#166534;">
+        This reset link is valid for 60 minutes.
+    </p>
+
+    <p style="margin:0 0 12px 0;font-size:14px;color:#475569;">
+        If the button does not work, copy and paste this link into your browser:<br>
+        <a href="{{ $resetUrl }}" target="_blank" style="color:#0f5132;word-break:break-all;">{{ $resetUrl }}</a>
+    </p>
+
+    <p style="margin:0;font-size:14px;color:#64748b;">
+        If you did not request a password reset, no action is needed. Your password will remain unchanged. Need help? Email us at
+        <a href="mailto:info@mustafiz.org" style="color:#0f5132;font-weight:600;text-decoration:underline;">info@mustafiz.org</a>.
+    </p>
+@endsection

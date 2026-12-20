@@ -84,6 +84,9 @@ Route::prefix('global/')->group(function () {
 
     Route::get('/jobs', [GlobalPostJobController::class, 'index']);       // List with filters
     Route::get('/jobs/{id}', [GlobalPostJobController::class, 'show']);   // Single job view
+    Route::post('/contact', [\App\Http\Controllers\Api\Global\PublicCommunicationController::class, 'submitContact']);
+    Route::post('/newsletter/subscribe', [\App\Http\Controllers\Api\Global\PublicCommunicationController::class, 'subscribeNewsletter']);
+    Route::get('/newsletter/unsubscribe', [\App\Http\Controllers\Api\Global\PublicCommunicationController::class, 'unsubscribeNewsletter']);
 
 
 

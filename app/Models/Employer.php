@@ -13,6 +13,7 @@ class Employer extends Model
         'user_id',
         'profile_picture', // will remove this
         'company_name',
+        'company_type',
         'industry',
         'website',
         'company_size',

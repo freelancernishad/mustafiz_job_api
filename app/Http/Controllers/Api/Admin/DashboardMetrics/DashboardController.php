@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Admin\DashboardMetrics;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use App\Models\JobSeeker;
+use App\Models\Employer;
 use App\Models\AppliedJob;
 use App\Models\HiringRequest;
 use App\Models\JobCategory;
@@ -16,16 +17,34 @@ class DashboardController extends Controller
     {
         // Total counts
         $totalJobSeekers = JobSeeker::count();
+        $totalEmployers = Employer::count();
         $totalJobApplications = AppliedJob::count();
+        $totalWaitingRequests = AppliedJob::where('job_type', 'waiting_list')->count();
         $totalHiringRequests = HiringRequest::count();
-        $totalJobCategories = JobCategory::count();
+        $parentCategoryIds = JobCategory::whereNull('parent_id')->pluck('id');
+        $totalJobCategories = JobCategory::where(function ($q) use ($parentCategoryIds) {
+            $q->whereNull('parent_id')->orWhereIn('parent_id', $parentCategoryIds);
+        })->count();
 
         // Recent activity counts (last 7 days)
         $recentJobSeekers = JobSeeker::where('created_at', '>=', Carbon::now()->subDays(7))->count();
         $recentJobApplications = AppliedJob::where('created_at', '>=', Carbon::now()->subDays(7))->count();
+        $recentWaitingRequests = AppliedJob::where('job_type', 'waiting_list')->where('created_at', '>=', Carbon::now()->subDays(7))->count();
         $recentHiringRequests = HiringRequest::where('created_at', '>=', Carbon::now()->subDays(7))->count();
 
-        // Status breakdowns
+        // Status breakdowns (separate waiting_list vs all job applications)
+        $waitingStatusesRaw = AppliedJob::where('job_type', 'waiting_list')
+            ->selectRaw('status, count(*) as count')
+            ->groupBy('status')
+            ->get()
+            ->pluck('count', 'status');
+
+        $waitingStatuses = [
+            'pending' => $waitingStatusesRaw->get('pending', 0),
+            'approved' => $waitingStatusesRaw->get('approved', 0),
+            'rejected' => $waitingStatusesRaw->get('rejected', 0),
+        ];
+
         $jobApplicationStatusesRaw = AppliedJob::selectRaw('status, count(*) as count')
             ->groupBy('status')
             ->get()
@@ -53,18 +72,22 @@ class DashboardController extends Controller
         return response()->json([
             'total_counts' => [
                 'job_seekers' => $totalJobSeekers,
+                'employers' => $totalEmployers,
                 'job_applications' => $totalJobApplications,
+                'waiting_requests' => $totalWaitingRequests,
                 'hiring_requests' => $totalHiringRequests,
                 'job_categories' => $totalJobCategories,
             ],
             'recent_activity' => [
                 'job_seekers' => $recentJobSeekers,
                 'job_applications' => $recentJobApplications,
+                'waiting_requests' => $recentWaitingRequests,
                 'hiring_requests' => $recentHiringRequests,
                 'time_period' => 'last_7_days',
             ],
             'status_breakdowns' => [
-                'waiting_requests' => $jobApplicationStatuses,
+                'waiting_requests' => $waitingStatuses,
+                'job_applications' => $jobApplicationStatuses,
                 'hiring_requests' => $HiringRequestStatuses,
             ]
         ]);

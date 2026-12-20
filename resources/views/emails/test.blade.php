@@ -1,10 +1,13 @@
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Test Email</title>
-</head>
-<body>
-    <h1>Hello, this is a test email from Laravel!</h1>
-    <p>If you received this email, your mail configuration is working fine.</p>
-</body>
-</html>
+@extends('emails.layouts.mustafiz')
+
+@section('title', 'Mustafiz Foundation Email Test')
+@section('preheader', 'SMTP delivery test from Mustafiz Foundation Job Portal.')
+@section('heading', 'SMTP delivery verified')
+
+@section('content')
+    <p style="margin:0 0 16px 0;">Hello,</p>
+    <p style="margin:0;">
+        This is a test email confirming that transactional email delivery from
+        <strong>Mustafiz Foundation Job Portal</strong> is working properly.
+    </p>
+@endsection

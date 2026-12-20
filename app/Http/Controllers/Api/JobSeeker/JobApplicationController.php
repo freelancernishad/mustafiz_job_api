@@ -8,7 +8,9 @@ use Illuminate\Http\Request;
 use App\Http\Controllers\Controller;
 use App\Models\PostJob;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Validator;
+use App\Mail\MustafizNotificationMail;
 
 class JobApplicationController extends Controller
 {
@@ -60,15 +62,16 @@ class JobApplicationController extends Controller
         ], 422);
     }
 
-    // Check if the job seeker already has an application in this category
+    // Check if the job seeker already has a waiting-list entry in this category
     $existingApplication = AppliedJob::where('job_seeker_id', $jobSeeker->id)
         ->where('job_category_id', $request->job_category_id)
+        ->where('job_type', 'waiting_list')
         ->exists();
 
     if ($existingApplication) {
         return response()->json([
             'status' => false,
-            'message' => 'You have already applied for this job category.',
+            'message' => 'You have already joined the waiting list for this job category.',
         ], 403);
     }
 
@@ -96,6 +99,41 @@ class JobApplicationController extends Controller
     // Handle the interest file upload
     if ($request->hasFile('interest_file')) {
         $Waiting_list->saveInterestFile($request->file('interest_file'));
+    }
+
+    // Send confirmation email to seeker + notification to admin
+    $statesText = is_array($request->area) ? implode(', ', $request->area) : (string) $request->area;
+    try {
+        Mail::to($user->email)->send(new MustafizNotificationMail(
+            subject: 'Waiting list joined: ' . $jobCategory->name,
+            heading: 'Waiting list confirmed',
+            greetingName: $user->name,
+            paragraphs: [
+                'Thank you for joining the Mustafiz Foundation waiting list. Our team will notify you as soon as matching positions open.',
+            ],
+            details: [
+                'Category' => $jobCategory->name,
+                'State(s)' => $statesText,
+                'Status' => 'Pending review',
+                'Date' => now()->format('M d, Y'),
+            ]
+        ));
+        Mail::to('info@mustafiz.org')->send(new MustafizNotificationMail(
+            subject: 'New waiting list entry: ' . $jobCategory->name,
+            heading: 'New waiting list registration',
+            greetingName: 'Admin Team',
+            paragraphs: [
+                'A job seeker has joined the waiting list on Mustafiz Foundation Job Portal.',
+            ],
+            details: [
+                'Applicant' => $user->name,
+                'Email' => $user->email,
+                'Category' => $jobCategory->name,
+                'State(s)' => $statesText,
+            ]
+        ));
+    } catch (\Throwable $e) {
+        \Log::warning('Waiting list email failed: ' . $e->getMessage());
     }
 
     return response()->json([
@@ -341,6 +379,41 @@ class JobApplicationController extends Controller
             $resumePath = uploadFileToS3($request->file('resume'), 'resumes/' . $jobSeeker->id);
             $appliedJob->resume = $resumePath;
             $appliedJob->save();
+        }
+
+        // Send application confirmation to seeker + notification to admin
+        $jobTitle = $postJobId ? (PostJob::find($postJobId)?->title ?? $category) : $category;
+        try {
+            Mail::to($user->email)->send(new MustafizNotificationMail(
+                subject: 'Application received: ' . $jobTitle,
+                heading: 'Application received',
+                greetingName: $user->name,
+                paragraphs: [
+                    'We have received your application on Mustafiz Foundation Job Portal. Our recruitment team will review your profile and follow up with next steps.',
+                ],
+                details: [
+                    'Position' => $jobTitle,
+                    'Category' => $category,
+                    'Status' => 'Pending review',
+                    'Submitted' => now()->format('M d, Y'),
+                ]
+            ));
+            Mail::to('info@mustafiz.org')->send(new MustafizNotificationMail(
+                subject: 'New job application: ' . $jobTitle,
+                heading: 'New application submitted',
+                greetingName: 'Admin Team',
+                paragraphs: [
+                    'A new job application has been submitted on Mustafiz Foundation Job Portal.',
+                ],
+                details: [
+                    'Applicant' => $user->name,
+                    'Email' => $user->email,
+                    'Position' => $jobTitle,
+                    'Category' => $category,
+                ]
+            ));
+        } catch (\Throwable $e) {
+            \Log::warning('Job application email failed: ' . $e->getMessage());
         }
 
         return response()->json([

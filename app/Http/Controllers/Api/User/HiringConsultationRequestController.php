@@ -45,7 +45,7 @@ class HiringConsultationRequestController extends Controller
                 $request->merge(['email' => $user->email]);
             }
             if (!$request->filled('phone_number')) {
-                $request->merge(['phone_number' => $user->phone]);
+                $request->merge(['phone_number' => $user->phone_number ?: $user->phone]);
             }
 
             // Fallback company details from employer profile if not provided
@@ -104,6 +104,44 @@ class HiringConsultationRequestController extends Controller
         $data['status'] = 'pending'; // default
 
         $consultation = HiringConsultationRequest::create($data);
+
+        // Notify requester and admin
+        try {
+            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $details = [
+                'Reference ID' => '#' . $consultation->id,
+                'Company' => $consultation->company_name ?: 'Not specified',
+                'Positions to Fill' => $consultation->number_of_positions,
+                'Urgency' => $consultation->hiring_urgency,
+                'Preferred Date' => $consultation->preferred_consultation_date ?: 'Flexible',
+                'Phone' => $consultation->phone_number ?: 'Not provided',
+            ];
+
+            \Illuminate\Support\Facades\Mail::to($consultation->email)->send(new \App\Mail\MustafizNotificationMail(
+                'Consultation request received (#' . $consultation->id . ')',
+                'Hiring Consultation Confirmed',
+                [
+                    'Thank you for booking a hiring consultation with Mustafiz Foundation.',
+                    'Our team will contact you shortly to confirm your consultation slot.',
+                ],
+                $consultation->full_name ?: 'there',
+                $details,
+                'Visit Employer Dashboard',
+                $frontendUrl . '/employer'
+            ));
+
+            \Illuminate\Support\Facades\Mail::to('info@mustafiz.org')->send(new \App\Mail\MustafizNotificationMail(
+                'New Consultation Request #' . $consultation->id . ' from ' . $consultation->full_name,
+                'New Hiring Consultation Booked',
+                [
+                    'A new hiring consultation request has been submitted.',
+                ],
+                'Admin Team',
+                array_merge(['Contact' => $consultation->full_name . ' (' . $consultation->email . ')'], $details)
+            ));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Consultation mail failed: ' . $e->getMessage());
+        }
 
         return response()->json([
             'message' => 'Hiring consultation request submitted successfully.',

@@ -15,7 +15,7 @@ use App\Http\Controllers\Api\Admin\HiringConsultationRequestController as AdminH
 
 
 Route::prefix('auth/admin')->group(function () {
-    Route::post('login', [AdminAuthController::class, 'login'])->name('admin.login');
+    Route::post('login', [AdminAuthController::class, 'login'])->middleware('throttle:10,1')->name('admin.login');
     Route::post('register', [AdminAuthController::class, 'register']);
 
     Route::middleware(AuthenticateAdmin::class)->group(function () { // Applying admin middleware
@@ -111,6 +111,8 @@ Route::prefix('admin')->group(function () {
             Route::get('industries', [JobCategoryController::class, 'getJobCategories']);
 
             Route::post('job-categories', [JobCategoryController::class, 'createJobCategory']);
+            Route::post('job-categories/merge-preview', [JobCategoryController::class, 'mergePreview']);
+            Route::post('job-categories/merge', [JobCategoryController::class, 'mergeCategories']);
             Route::put('job-categories/{category_id}', [JobCategoryController::class, 'updateJobCategory']);
             Route::delete('job-categories/{category_id}', [JobCategoryController::class, 'deleteJobCategory']);
             Route::get('job-categories/{category_id}', [JobCategoryController::class, 'getJobCategory']);
@@ -123,6 +125,15 @@ Route::prefix('admin')->group(function () {
 
             Route::get('hiring-request', [JobSeekerHiringRequestController::class, 'index']);
             Route::get('hiring-request/{id}', [JobSeekerHiringRequestController::class, 'show']);
+
+            // Admin Invoices
+            Route::get('invoices', [\App\Http\Controllers\Api\Admin\AdminInvoiceController::class, 'index']);
+            Route::post('invoices', [\App\Http\Controllers\Api\Admin\AdminInvoiceController::class, 'store']);
+            Route::get('invoices/{id}', [\App\Http\Controllers\Api\Admin\AdminInvoiceController::class, 'show']);
+            Route::post('invoices/{id}/send', [\App\Http\Controllers\Api\Admin\AdminInvoiceController::class, 'send']);
+            Route::post('invoices/{id}/mark-paid', [\App\Http\Controllers\Api\Admin\AdminInvoiceController::class, 'markPaid']);
+            Route::post('invoices/{id}/cancel', [\App\Http\Controllers\Api\Admin\AdminInvoiceController::class, 'cancel']);
+            Route::delete('invoices/{id}', [\App\Http\Controllers\Api\Admin\AdminInvoiceController::class, 'destroy']);
             Route::post('hiring-request/{id}/assign-job-seekers', [JobSeekerHiringRequestController::class, 'assignJobSeekers']);
             Route::delete('/hiring-requests/{hiringRequestId}/release-jobseeker/{jobSeekerId}', [JobSeekerHiringRequestController::class, 'releaseJobSeeker']);
 
