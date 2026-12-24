@@ -18,7 +18,8 @@ class JobSeeker extends Authenticatable
     ];
 
     protected $hidden = [
-
+        'password',
+        'remember_token',
     ];
 
     protected $casts = [
@@ -113,7 +114,7 @@ class JobSeeker extends Authenticatable
 
     public function getAverageReviewRatingAttribute()
     {
-        return round($this->reviews()->avg('rating') ?? 0, 1);
+        return round($this->relationLoaded('reviews') ? ($this->reviews->avg('rating') ?? 0) : ($this->reviews()->avg('rating') ?? 0), 1);
     }
 
     public function getReviewSummaryAttribute()
@@ -128,7 +129,7 @@ class JobSeeker extends Authenticatable
 
     public function getTotalReviewsAttribute()
     {
-        return $this->reviews()->count();
+        return $this->relationLoaded('reviews') ? $this->reviews->count() : $this->reviews()->count();
     }
 
     public function getLastReviewAttribute()
@@ -183,7 +184,7 @@ class JobSeeker extends Authenticatable
     protected static function generateUniqueMemberId(): int
     {
         do {
-            $memberId = mt_rand(100000, 999999);
+            $memberId = random_int(100000, 999999);
         } while (static::where('member_id', $memberId)->exists());
         return $memberId;
     }

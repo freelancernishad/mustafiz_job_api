@@ -22,6 +22,12 @@ class AdminDashboardController extends Controller
 
      public function index(Request $request)
      {
+         $request->validate([
+             'year' => 'nullable|integer|min:2000|max:2100',
+             'week' => 'nullable|in:current,last',
+             'from_date' => 'nullable|date',
+             'to_date' => 'nullable|date',
+         ]);
          $year = $request->year ?? now()->year;
          $week = $request->week ?? 'current';
 
@@ -41,15 +47,11 @@ class AdminDashboardController extends Controller
          $newRegistrations = User::where('created_at', '>=', now()->subDays(7))->count();
 
          // Subscribed users
-         $subscribedUsers = UserPackage::where('started_at', '<=', Carbon::now())
-         ->where('ends_at', '>=', Carbon::now())
-         ->with('user')  // Eager load the related user
-         ->get()
-         ->pluck('user')
-         ->unique('id'); // Ensure unique users in case of multiple packages
-
-        // To get the count of subscribed users
-        $subscribedUserCount = $subscribedUsers->count();
+         $subscribedUserCount = UserPackage::where('started_at', '<=', Carbon::now())
+            ->where('ends_at', '>=', Carbon::now())
+            ->where('status', 'active')
+            ->distinct()
+            ->count('user_id');
 
          // Pending verifications
          $pendingVerifications = User::whereNull('email_verified_at')->count();
@@ -68,31 +70,30 @@ class AdminDashboardController extends Controller
          if ($fromDate) {
              $revenueByDate = Package::all()->map(function ($package) use ($fromDate, $toDate) {
                  // Query to get total revenue for the package within the specified date range or day
-                 $totalAmountQuery = Payment::where('payable_type', 'Package')
+                 $totalAmountQuery = Payment::whereIn('payable_type', ['App\\Models\\Package', 'Package'])
                      ->where('payable_id', $package->id)
                      ->completed(); // Use the 'completed' scope to filter by completed payments
 
                  // Check if 'toDate' is undefined and apply appropriate date filter
-                 if ($toDate === 'undefined') {
-                     $fromDate = date("Y-m-d", strtotime($fromDate));
-                     $totalAmountQuery->whereDate('paid_at', $fromDate);
-                 } else {
-                     $totalAmountQuery->whereBetween('paid_at', [$fromDate, $toDate]);
-                 }
+                 $totalAmountQuery->whereBetween('paid_at', [
+                     Carbon::parse($fromDate)->startOfDay(),
+                     Carbon::parse($toDate ?: $fromDate)->endOfDay(),
+                 ]);
 
                  // Sum the total amount
                  $totalAmount = $totalAmountQuery->sum('amount');
 
                  return [
-                     'name' => $package->package_name,
-                     'total_amount' => (int) $totalAmount, // Cast to integer
+                     'name' => $package->name,
+                     'package_name' => $package->name,
+                     'total_amount' => round((float) $totalAmount, 2),
                  ];
              })->toArray();
          }
 
 
         // Calculate total revenue across all packages
-        $totalRevenue = Payment::where('payable_type', 'Package')
+        $totalRevenue = Payment::whereIn('payable_type', ['App\\Models\\Package', 'Package'])
             ->completed()  // Use the 'completed' scope for completed payments
             ->sum('amount');
 
@@ -109,7 +110,7 @@ class AdminDashboardController extends Controller
              'weekly_package_revenue' => $packageRevenueData['weekly_package_revenue'],
              'weekly_package_revenue_max' => $weeklyPackageRevenueMax,
              'revenue_by_date' => $revenueByDate, // Revenue by package within date range
-             'total_revenue' => (int) $totalRevenue, // Total revenue across all packages
+             'total_revenue' => round((float) $totalRevenue, 2),
          ]);
      }
 

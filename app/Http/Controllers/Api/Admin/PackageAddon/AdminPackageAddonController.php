@@ -32,7 +32,7 @@ class AdminPackageAddonController extends Controller
             return response()->json($validator->errors(), 422);
         }
 
-        $addon = PackageAddon::create($request->all());
+        $addon = PackageAddon::create($validator->validated());
 
         return response()->json([
             'message' => 'Package addon created successfully',
@@ -74,7 +74,7 @@ class AdminPackageAddonController extends Controller
             return response()->json($validator->errors(), 422);
         }
 
-        $addon->update($request->all());
+        $addon->update($validator->validated());
 
         return response()->json([
             'message' => 'Package addon updated successfully',
@@ -93,8 +93,11 @@ class AdminPackageAddonController extends Controller
             return response()->json(['message' => 'Addon not found'], 404);
         }
 
+        if (\App\Models\UserPackageAddon::where('addon_id', $addon->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Addon has purchases and cannot be deleted.'], 422);
+        }
         $addon->delete();
 
-        return response()->json(['message' => 'Package addon deleted successfully'], 200);
+        return response()->json(['success' => true, 'message' => 'Package addon deleted successfully'], 200);
     }
 }

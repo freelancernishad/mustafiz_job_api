@@ -26,7 +26,7 @@ class CategoryController extends Controller
         // Validate status change
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255',
-            'slug' => 'required|string|unique:categories,slug',
+            'slug' => 'required|string|max:255|regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/|unique:categories,slug',
             'parent_id' => 'nullable|exists:categories,id',
         ]);
 
@@ -38,7 +38,7 @@ class CategoryController extends Controller
             ], 422);
         }
 
-        $category = Category::create($request->only(['name', 'slug', 'parent_id']));
+        $category = Category::create($validator->validated());
         return response()->json($category, 201);
     }
 
@@ -65,7 +65,7 @@ class CategoryController extends Controller
         // Validate status change
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255',
-            'slug' => 'required|string|unique:categories,slug,' . $id,
+            'slug' => 'required|string|max:255|regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/|unique:categories,slug,' . $id,
             'parent_id' => 'nullable|exists:categories,id|not_in:' . $id,
         ]);
 
@@ -83,7 +83,14 @@ class CategoryController extends Controller
             return response()->json(['message' => 'Category not found'], 404);
         }
 
-        $category->update($request->only(['name', 'slug', 'parent_id']));
+        // Prevent parent cycles (#32/#33): parent cannot be a descendant.
+        if ($request->filled('parent_id')) {
+            $descendantIds = $category->descendantsAndSelf()->pluck('id')->all();
+            if (in_array((int) $request->parent_id, $descendantIds, true)) {
+                return response()->json(['success' => false, 'message' => 'A category cannot be its own ancestor.'], 422);
+            }
+        }
+        $category->update($validator->validated());
 
         return response()->json(['message' => 'Category updated successfully', 'category' => $category], 200);
     }

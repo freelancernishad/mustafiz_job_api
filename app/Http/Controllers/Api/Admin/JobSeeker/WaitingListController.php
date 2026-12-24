@@ -20,26 +20,30 @@ class WaitingListController extends Controller
             ->latest();
 
         if ($request->has('category') && $request->category != '') {
-            $query->where('category', 'like', '%' . $request->category . '%');
+            $query->where('category', 'like', '%' . escapeLike((string) $request->category) . '%');
         }
 
         if ($request->has('area') && $request->area != '') {
-            $query->where('area', 'like', '%' . $request->area . '%');
+            $query->where('area', 'like', '%' . escapeLike((string) $request->area) . '%');
         }
 
         if ($request->has('search') && $request->search != '') {
             $searchTerm = $request->search;
             $query->where(function ($query) use ($searchTerm) {
-                $query->where('name', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('phone', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('email', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('country', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('city', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('address', 'like', '%' . $searchTerm . '%');
+                $query->where('name', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('phone', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('email', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('country', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('city', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('address', 'like', '%' . escapeLike((string) $searchTerm) . '%');
             });
         }
 
-        $perPage = $request->get('per_page', 10);
+        if ($request->filled('status') && in_array($request->input('status'), ['pending', 'approved', 'rejected'], true)) {
+            $query->where('status', $request->input('status'));
+        }
+
+        $perPage = clampedPerPage($request->get('per_page'), 10);
         $jobApplications = $query->paginate($perPage);
 
         return response()->json($jobApplications, 200);
@@ -129,7 +133,7 @@ class WaitingListController extends Controller
             $recipientEmail = $appliedJob->email ?: $appliedJob->jobSeeker?->user?->email;
             $recipientName = $appliedJob->name ?: $appliedJob->jobSeeker?->user?->name ?: 'there';
             if ($recipientEmail && in_array($request->status, ['approved', 'rejected'], true)) {
-                $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+                $frontendUrl = rtrim(config('app.frontend_url'), '/');
                 $isApproved = $request->status === 'approved';
                 \Illuminate\Support\Facades\Mail::to($recipientEmail)->send(new \App\Mail\MustafizNotificationMail(
                     'Waiting list update: ' . ($appliedJob->category ?: 'Application') . ' (' . ucfirst($request->status) . ')',

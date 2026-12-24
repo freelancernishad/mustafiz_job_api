@@ -18,7 +18,7 @@ class JobCategoryController extends Controller
 
  public function getIndustryCategories(Request $request)
 {
-    $isAdmin = auth('admin')->check();
+    $isAdmin = isAdminRequest($request);
 
     // Base query for parent categories
     $query = JobCategory::query()
@@ -40,13 +40,13 @@ class JobCategoryController extends Controller
 
     // Filters
     if ($request->filled('name')) {
-        $query->where('name', 'like', '%' . $request->name . '%');
+        $query->where('name', 'like', '%' . escapeLike((string) $request->name) . '%');
     }
 
-    if ($request->filled('status')) {
-        $query->where('status', $request->status);
-    } elseif (!$isAdmin) {
+    if (!$isAdmin) {
         $query->where('status', 'active');
+    } elseif ($request->filled('status') && in_array($request->status, ['active', 'inactive'], true)) {
+        $query->where('status', $request->status);
     }
 
     // Only fetch parent categories
@@ -54,7 +54,7 @@ class JobCategoryController extends Controller
 
     // Pagination for admin, otherwise get all
     if ($isAdmin) {
-        $perPage = $request->input('per_page', 1000);
+        $perPage = clampedPerPage($request->input('per_page'), 100);
         $jobCategories = $query->paginate($perPage);
         $parentCollection = $jobCategories->getCollection();
     } else {
@@ -104,7 +104,7 @@ class JobCategoryController extends Controller
 
     public function getJobCategories(Request $request)
     {
-        $isAdmin = auth('admin')->check();
+        $isAdmin = isAdminRequest($request);
 
         // Apply filters if provided
         $query = JobCategory::query()->withCount([
@@ -115,14 +115,14 @@ class JobCategoryController extends Controller
 
         // Filter by category name
         if ($request->filled('name')) {
-            $query->where('name', 'like', '%' . $request->name . '%');
+            $query->where('name', 'like', '%' . escapeLike((string) $request->name) . '%');
         }
 
         // Filter by status (public dropdowns only return active categories)
-        if ($request->filled('status')) {
-            $query->where('status', $request->status);
-        } elseif (!$isAdmin) {
+        if (!$isAdmin) {
             $query->where('status', 'active');
+        } elseif ($request->filled('status') && in_array($request->status, ['active', 'inactive'], true)) {
+            $query->where('status', $request->status);
         }
 
         // Filter by parent_id if provided
@@ -138,7 +138,7 @@ class JobCategoryController extends Controller
 
         // Check if the user is authenticated with the 'admin' guard
         if ($isAdmin) {
-            $perPage = $request->input('per_page', 10); // Default to 10 if not provided
+            $perPage = clampedPerPage($request->input('per_page'), 10);
             $jobCategories = $query->paginate($perPage);
         } else {
             $jobCategories = $query->get(); // Get all without pagination
@@ -165,7 +165,8 @@ class JobCategoryController extends Controller
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255|unique:job_categories,name',
             'parent_id' => 'nullable|exists:job_categories,id',
-            'hourly_rate' => 'nullable|numeric|min:0', // 🆕 Add hourly_rate validation
+            'hourly_rate' => 'nullable|numeric|min:0',
+            'status' => 'nullable|in:active,inactive',
         ]);
 
         if ($validator->fails()) {
@@ -180,7 +181,8 @@ class JobCategoryController extends Controller
         $jobCategory = JobCategory::create([
             'name' => $request->name,
             'parent_id' => $request->parent_id,
-            'hourly_rate' => $request->hourly_rate, // 🆕 Save hourly_rate
+            'hourly_rate' => $request->hourly_rate,
+            'status' => $request->input('status', 'active'),
         ]);
 
         return response()->json([
@@ -204,6 +206,7 @@ class JobCategoryController extends Controller
             'name' => 'required|string|max:255|unique:job_categories,name,' . $jobCategory->id,
             'parent_id' => 'nullable|exists:job_categories,id',
             'hourly_rate' => 'nullable|numeric|min:0',
+            'status' => 'nullable|in:active,inactive',
         ]);
 
         if ($validator->fails()) {
@@ -214,7 +217,23 @@ class JobCategoryController extends Controller
             ], 422);
         }
 
-        // Only update fields that were sent so parent_id/hourly_rate aren't wiped on rename
+        if ($request->filled('parent_id')) {
+            // Parent cannot be self or a descendant (cycle, #32).
+            $descendantIds = [];
+            $stack = [$jobCategory->id];
+            while ($stack) {
+                $current = array_pop($stack);
+                $descendantIds[] = $current;
+                foreach (JobCategory::where('parent_id', $current)->pluck('id') as $childId) {
+                    $stack[] = $childId;
+                }
+            }
+            if (in_array((int) $request->parent_id, $descendantIds, true)) {
+                return response()->json(['status' => false, 'message' => 'A category cannot be its own ancestor.'], 422);
+            }
+        }
+
+        $oldName = $jobCategory->name;
         $updateData = ['name' => $request->name];
         if ($request->has('parent_id')) {
             $updateData['parent_id'] = $request->parent_id;
@@ -222,7 +241,17 @@ class JobCategoryController extends Controller
         if ($request->has('hourly_rate')) {
             $updateData['hourly_rate'] = $request->hourly_rate;
         }
-        $jobCategory->update($updateData);
+        if ($request->filled('status')) {
+            $updateData['status'] = $request->status;
+        }
+        \Illuminate\Support\Facades\DB::transaction(function () use ($jobCategory, $updateData, $oldName) {
+            $jobCategory->update($updateData);
+            if ($oldName !== $updateData['name']) {
+                // Keep denormalised category-name columns in sync on rename.
+                \App\Models\PostJob::where('category', $oldName)->update(['category' => $updateData['name']]);
+                \App\Models\AppliedJob::where('category', $oldName)->update(['category' => $updateData['name']]);
+            }
+        });
 
         return response()->json([
             'status' => true,
@@ -241,7 +270,15 @@ class JobCategoryController extends Controller
             ->orWhere('category_id', $category_id)
             ->firstOrFail();
 
-        // Recursively delete child categories
+        $inUse = \App\Models\PostJob::where('category', $jobCategory->name)->exists()
+            || \App\Models\AppliedJob::where('job_category_id', $jobCategory->id)->exists();
+        if ($inUse) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Category is in use by jobs/applications. Mark it inactive or merge it instead.',
+            ], 422);
+        }
+
         $this->deleteChildCategories($jobCategory);
 
         // Finally delete the parent category

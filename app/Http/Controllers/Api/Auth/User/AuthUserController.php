@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Api\Auth\User;
 
 use Carbon\Carbon;
 use App\Models\User;
-use App\Mail\VerifyEmail;
 use App\Models\JobSeeker;
 
 use Illuminate\Support\Str;
@@ -42,8 +41,12 @@ class AuthUserController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 400);
+            return response()->json(['errors' => $validator->errors()], 422);
         }
+
+        // Emails are stored/looked up lower-cased so Case@x and case@x
+        // cannot become two accounts (MySQL collation hid this, SQLite not).
+        $request->merge(['email' => strtolower(trim((string) $request->email))]);
 
         // Reject placeholder / undeliverable email domains before creating user or sending OTP
         $emailDomain = strtolower((string) substr(strrchr($request->email, '@'), 1));
@@ -64,41 +67,30 @@ class AuthUserController extends Controller
         $existingUser = User::where('email', $request->email)->first();
 
         if ($existingUser) {
-
-            if (!$existingUser->email_verified_at) {
-                // Generate token for the existing user
-                try {
-                    $token = JWTAuth::fromUser($existingUser);
-                } catch (JWTException $e) {
-                    return response()->json(['error' => 'Could not create token'], 500);
-                }
-
-                return response()->json([
-                    'message' => 'This email is already registered but not verified. Please verify your email.',
-                    'email' => $request->email,
-                    'token' => $token, // Include the token in the response
-                ], 400);
-            }
+            // Never issue a token here (#2 account takeover): the caller has
+            // not proved ownership of this email/password.
             return response()->json([
-                'message' => 'This email is already registered and verified. Please log in.',
+                'success' => false,
+                'message' => $existingUser->email_verified_at
+                    ? 'This email is already registered. Please log in.'
+                    : 'This email is already registered but not verified. Please verify your email with the OTP, or request a new one.',
                 'email' => $request->email,
-            ], 400);
+                'email_verified' => (bool) $existingUser->email_verified_at,
+            ], 409);
         }
 
-        // Generate OTP
-        $otp = rand(100000, 999999);
-        $otpExpiresAt = now()->addMinutes(10);
+        $otp = (string) random_int(100000, 999999);
 
-        // Create the new user
-        $user = User::create([
+        $user = new User([
             'name' => $request->name,
             'email' => $request->email,
             'password' => Hash::make($request->password),
-            'otp' => $otp,
-            'otp_expires_at' => $otpExpiresAt,
-            'email_verified' => false,
             'active_profile' => $request->active_profile,
         ]);
+        $user->otp = Hash::make($otp);
+        $user->otp_expires_at = now()->addMinutes(10);
+        $user->otp_attempts = 0;
+        $user->save();
 
         // 👉 If active_profile is JobSeeker, create related JobSeeker profile
         if ($user->active_profile === 'JobSeeker') {
@@ -108,23 +100,18 @@ class AuthUserController extends Controller
             $this->createEmployerProfile($user);
         }
 
-        // Send OTP email
         Mail::to($user->email)->send(new OtpNotification($otp));
 
-        // Generate token
-        try {
-            $token = JWTAuth::fromUser($user);
-        } catch (JWTException $e) {
-            return response()->json(['error' => 'Could not create token'], 500);
-        }
-
+        // No usable token until the OTP is verified (#3). The verify-otp
+        // endpoint (email + otp) returns the token.
         return response()->json([
-            'token' => $token,
+            'success' => true,
+            'message' => 'Registration successful. Please verify your email with the OTP sent to you.',
             'user' => [
                 'name' => $user->name,
                 'email' => $user->email,
                 'phone_number' => $user->phone_number,
-                'email_verified' => (bool) $user->email_verified_at,
+                'email_verified' => false,
                 'active_profile' => $user->active_profile,
             ],
         ], 201);
@@ -140,12 +127,7 @@ class AuthUserController extends Controller
 
     private function createEmployerProfile(User $user)
     {
-        $user->employer()->create([
-            'user_id' => $user->id,
-            'name' => $user->name,
-            'email' => $user->email,
-            'password' => $user->password,
-        ]);
+        $user->employer()->firstOrCreate(['user_id' => $user->id]);
     }
 
 
@@ -169,30 +151,23 @@ class AuthUserController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        $credentials = $request->only('email', 'password');
-
-        $user = User::where('email', $request->email)->first();
+        $user = User::where('email', strtolower(trim((string) $request->email)))->first();
 
         if (!$user || !Hash::check($request->password, $user->password)) {
             return response()->json(['message' => 'Invalid credentials'], 401);
         }
 
         if (!$user->email_verified_at) {
-            try {
-            $token = JWTAuth::fromUser($user);
-            } catch (JWTException $e) {
-            return response()->json(['error' => 'Could not create token'], 500);
-            }
-
             return response()->json([
-            'message' => 'Please verify your email before logging in.',
-            'token' => $token, // Include the token in the response
+                'success' => false,
+                'message' => 'Please verify your email before logging in.',
+                'email' => $user->email,
+                'email_verified' => false,
             ], 403);
         }
 
-
         try {
-            $token = JWTAuth::fromUser($user);
+            $token = issueToken($user);
         } catch (JWTException $e) {
             return response()->json(['error' => 'Could not create token'], 500);
         }
@@ -229,48 +204,72 @@ class AuthUserController extends Controller
     public function verifyOtp(Request $request)
     {
         $cleanedOtp = preg_replace('/\D+/', '', (string) $request->input('otp', ''));
-        $request->merge(['otp' => $cleanedOtp]);
 
-        $validator = Validator::make($request->all(), [
-            'otp' => 'required|digits:6',
-        ]);
-
+        $validator = Validator::make(
+            ['otp' => $cleanedOtp, 'email' => $request->input('email')],
+            ['otp' => 'required|digits:6', 'email' => 'nullable|email']
+        );
         if ($validator->fails()) {
             return response()->json([
+                'success' => false,
                 'message' => 'Please enter a valid 6-digit OTP code.',
                 'errors' => $validator->errors(),
-            ], 400);
+            ], 422);
         }
 
-        $user = auth()->user();
+        // Primary contract: email + otp (unverified users hold no token).
+        // Legacy bearer-token identification is still accepted for this
+        // endpoint only; the token is useless on protected routes (#3).
+        $user = null;
+        if ($request->filled('email')) {
+            $user = User::where('email', strtolower(trim((string) $request->input('email'))))->first();
+        } elseif ($request->bearerToken() && !tokenIsBlacklisted($request->bearerToken())) {
+            try {
+                $user = JWTAuth::setToken($request->bearerToken())->authenticate() ?: null;
+            } catch (\Throwable $e) {
+                $user = null;
+            }
+        }
 
         if (!$user) {
-            return response()->json(['message' => 'Unauthorized. Please sign in again to verify your OTP.'], 401);
+            return response()->json(['success' => false, 'message' => 'Invalid OTP.'], 400);
         }
 
         if ($user->email_verified_at) {
-            return response()->json(['message' => 'Email is already verified.'], 400);
+            return response()->json(['success' => false, 'message' => 'Email is already verified. Please log in.'], 409);
         }
 
-        if (!$user->otp || !hash_equals((string) $user->otp, $cleanedOtp)) {
-            return response()->json(['message' => 'Invalid OTP.'], 400);
+        if (!$user->otp || !$user->otp_expires_at || Carbon::parse($user->otp_expires_at)->isPast()) {
+            return response()->json(['success' => false, 'message' => 'OTP has expired. Please request a new one.'], 400);
         }
 
-        if ($user->otp_expires_at && Carbon::parse($user->otp_expires_at)->isPast()) {
-            return response()->json(['message' => 'OTP has expired. Please request a new one.'], 400);
+        if ((int) ($user->otp_attempts ?? 0) >= 5) {
+            $user->forceFill(['otp' => null, 'otp_expires_at' => null])->save();
+            return response()->json(['success' => false, 'message' => 'Too many incorrect attempts. Please request a new OTP.'], 429);
         }
 
-        // Update user as verified
-        $user->update([
-            'email_verified' => true,
+        // Stored hashed (#11); legacy plaintext rows still compare safely.
+        $otpMatches = str_starts_with((string) $user->otp, '$2y$') || str_starts_with((string) $user->otp, '$argon')
+            ? Hash::check($cleanedOtp, $user->otp)
+            : hash_equals((string) $user->otp, $cleanedOtp);
+
+        if (!$otpMatches) {
+            $user->increment('otp_attempts');
+            if ((int) $user->otp_attempts >= 5) {
+                $user->forceFill(['otp' => null, 'otp_expires_at' => null])->save();
+            }
+            return response()->json(['success' => false, 'message' => 'Invalid OTP.'], 400);
+        }
+
+        $user->forceFill([
             'email_verified_at' => now(),
             'otp' => null,
             'otp_expires_at' => null,
-        ]);
+            'otp_attempts' => 0,
+        ])->save();
 
-        // Send Welcome email
         try {
-            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $frontendUrl = frontendUrl();
             $dashboardPath = strtolower((string) $user->active_profile) === 'employer' ? '/employer' : '/dashboard';
             Mail::to($user->email)->send(new \App\Mail\MustafizNotificationMail(
                 'Welcome to Mustafiz Foundation Job Portal',
@@ -291,46 +290,56 @@ class AuthUserController extends Controller
             \Illuminate\Support\Facades\Log::warning('Welcome mail failed: ' . $e->getMessage());
         }
 
-        return response()->json(['message' => 'Email verified successfully.'], 200);
+        // Token is issued only now, after verification.
+        $token = issueToken($user);
+        $profile = $user->active_profile === 'Employer' ? $user->employer : $user->jobSeeker;
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Email verified successfully.',
+            'token' => $token,
+            'user' => [
+                'name' => $user->name,
+                'email' => $user->email,
+                'phone_number' => $user->phone_number,
+                'email_verified' => true,
+                'active_profile' => $user->active_profile,
+                'profile' => $profile,
+            ],
+        ], 200);
     }
 
 
     public function resendOtp(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'email' => 'required|string|email|exists:users,email',
+            'email' => 'required|string|email',
         ]);
-
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 400);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
-        $user = User::where('email', $request->email)->first();
+        // Generic response either way — no account enumeration (#11/#21).
+        $generic = response()->json([
+            'success' => true,
+            'message' => 'If this email is registered and not yet verified, a new OTP has been sent.',
+        ], 200);
 
-        if (!$user) {
-            return response()->json(['message' => 'User not found.'], 404);
+        $user = User::where('email', strtolower(trim((string) $request->email)))->first();
+        if (!$user || $user->email_verified_at) {
+            return $generic;
         }
 
-        if ($user->email_verified_at) {
-            return response()->json(['message' => 'Email is already verified.'], 400);
-        }
+        $otp = (string) random_int(100000, 999999);
+        $user->forceFill([
+            'otp' => Hash::make($otp),
+            'otp_expires_at' => Carbon::now()->addMinutes(10),
+            'otp_attempts' => 0,
+        ])->save();
 
-        // Generate a new OTP
-        $otp = rand(100000, 999999);
-        $otpExpiresAt = Carbon::now()->addMinutes(10); // OTP expires in 10 minutes
-
-        // Update OTP in the database
-        $user->update([
-            'otp' => $otp,
-            'otp_expires_at' => $otpExpiresAt,
-        ]);
-
-        // Send OTP via Email
         Mail::to($user->email)->send(new OtpNotification($otp));
 
-        return response()->json([
-            'message' => 'A new OTP has been sent to your email.',
-        ], 200);
+        return $generic;
     }
 
 
@@ -368,7 +377,7 @@ class AuthUserController extends Controller
         } catch (JWTException $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Error while processing token: ' . $e->getMessage()
+                'message' => 'Error while processing token.'
             ], 500);
         }
     }
@@ -384,7 +393,10 @@ class AuthUserController extends Controller
     public function me(Request $request)
     {
         // Get the authenticated user
-        $user = Auth::guard('api')->user();
+        $user = Auth::guard('api')->user() ?? Auth::guard('user')->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
 
         // Load the related profile based on active_profile (either JobSeeker or Employer)
         $profile = null;
@@ -422,7 +434,7 @@ class AuthUserController extends Controller
         // Validate input using Validator
         $validator = Validator::make($request->all(), [
             'current_password' => 'required|string',
-            'new_password' => 'required|string|min:4|confirmed',
+            'new_password' => 'required|string|min:8|confirmed',
         ]);
 
         // Return validation errors if any
@@ -434,7 +446,7 @@ class AuthUserController extends Controller
         }
 
         // Get the currently authenticated job seeker
-        $user = Auth::guard('api')->user();
+        $user = Auth::guard('api')->user() ?? Auth::guard('user')->user();
 
         // Check if the current password matches
         if (!Hash::check($request->current_password, $user->password)) {
@@ -444,13 +456,14 @@ class AuthUserController extends Controller
             ], 400);
         }
 
-        // Update the password
         $user->password = Hash::make($request->new_password);
+        // Revoke every previously issued token; a fresh one is returned.
+        $user->tokens_valid_after = now()->addSecond();
         $user->save();
 
         // Send password changed security email
         try {
-            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $frontendUrl = frontendUrl();
             Mail::to($user->email)->send(new \App\Mail\MustafizNotificationMail(
                 'Your Mustafiz Foundation password was changed',
                 'Security Alert: Password Changed',
@@ -472,7 +485,8 @@ class AuthUserController extends Controller
 
         return response()->json([
             'success' => true,
-            'message' => 'Password updated successfully.'
+            'message' => 'Password updated successfully.',
+            'token' => issueToken($user->fresh()),
         ], 200);
     }
 
@@ -493,8 +507,14 @@ class AuthUserController extends Controller
             return response()->json(['message' => 'Token not provided.'], 400);
         }
 
+        if (tokenIsBlacklisted($token)) {
+            return response()->json(['message' => 'Token is invalid.'], 401);
+        }
         try {
             $user = JWTAuth::setToken($token)->authenticate();
+            if ($user && (empty($user->email_verified_at) || tokenIssuedBeforeRevocation($token, $user))) {
+                return response()->json(['message' => 'Token is invalid.'], 401);
+            }
 
             if (!$user) {
                 return response()->json(['message' => 'Token is invalid or job seeker not found.'], 401);
@@ -514,4 +534,60 @@ class AuthUserController extends Controller
 
 
 
+
+    /**
+     * Delete the authenticated user's own account (#61). Password
+     * confirmation required; only the caller's account can be deleted.
+     * Related profile rows are removed; financial/hiring records that
+     * reference the user are kept where the schema requires them, with
+     * personal identifiers scrubbed on the user row if deletion is blocked.
+     */
+    public function deleteAccount(Request $request)
+    {
+        $validator = Validator::make($request->all(), [
+            'password' => 'required|string',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
+        }
+
+        $user = Auth::guard('user')->user();
+        if (!$user || !Hash::check($request->password, $user->password)) {
+            return response()->json(['success' => false, 'message' => 'Password is incorrect.'], 403);
+        }
+
+        $token = $request->bearerToken();
+
+        \Illuminate\Support\Facades\DB::transaction(function () use ($user) {
+            $user->jobSeeker()?->delete();
+            $user->employer()?->delete();
+            // Scrub + delete. If FK constraints from retained business
+            // records block the delete, fall back to anonymising the row
+            // so the person can no longer sign in and PII is gone.
+            try {
+                $user->delete();
+            } catch (\Throwable $e) {
+                $user->forceFill([
+                    'name' => 'Deleted user',
+                    'email' => 'deleted-' . $user->id . '-' . \Illuminate\Support\Str::random(8) . '@deleted.invalid',
+                    'phone_number' => null,
+                    'profile_picture' => null,
+                    'password' => Hash::make(\Illuminate\Support\Str::random(40)),
+                    'otp' => null,
+                    'otp_expires_at' => null,
+                    'tokens_valid_after' => now()->addDay(),
+                ])->save();
+            }
+        });
+
+        if ($token) {
+            TokenBlacklist($token);
+            try {
+                JWTAuth::setToken($token)->invalidate();
+            } catch (\Throwable $e) {
+            }
+        }
+
+        return response()->json(['success' => true, 'message' => 'Your account has been deleted.'], 200);
+    }
 }

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api\Admin;
 use App\Http\Controllers\Controller;
 use App\Mail\MustafizNotificationMail;
 use App\Models\HiringRequest;
+use App\Models\Invoice;
 use App\Models\User;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -21,12 +22,13 @@ class AdminInvoiceController extends Controller
             ->leftJoin('users', 'users.id', '=', 'invoices.employer_user_id')
             ->select('invoices.*', 'users.name as employer_name', 'users.email as employer_email');
 
-        if ($request->filled('status') && $request->status !== 'all') {
+        if ($request->filled('status') && $request->status !== 'all'
+            && in_array($request->status, ['draft', 'sent', 'paid', 'overdue', 'cancelled'], true)) {
             $query->where('invoices.status', $request->status);
         }
 
         if ($request->filled('search')) {
-            $s = trim((string) $request->search);
+            $s = escapeLike(trim((string) $request->search));
             $query->where(function ($q) use ($s) {
                 $q->where('invoices.invoice_number', 'like', "%{$s}%")
                   ->orWhere('users.name', 'like', "%{$s}%")
@@ -63,13 +65,13 @@ class AdminInvoiceController extends Controller
         $validator = Validator::make($request->all(), [
             'hiring_request_id' => 'nullable|exists:hiring_requests,id',
             'employer_user_id' => 'required_without:hiring_request_id|exists:users,id',
-            'tax' => 'nullable|numeric|min:0',
+            'tax' => 'nullable|numeric|min:0|max:1000000',
             'due_date' => 'nullable|date',
             'notes' => 'nullable|string|max:1000',
-            'items' => 'required|array|min:1',
+            'items' => 'required|array|min:1|max:100',
             'items.*.description' => 'required|string|max:255',
-            'items.*.quantity' => 'required|numeric|min:0.01',
-            'items.*.unit_price' => 'required|numeric|min:0',
+            'items.*.quantity' => 'required|numeric|min:0.01|max:100000',
+            'items.*.unit_price' => 'required|numeric|min:0|max:1000000',
         ]);
 
         if ($validator->fails()) {
@@ -80,9 +82,16 @@ class AdminInvoiceController extends Controller
         }
 
         $employerUserId = $request->employer_user_id;
-        if (!$employerUserId && $request->hiring_request_id) {
+        if ($request->hiring_request_id) {
             $hr = HiringRequest::findOrFail($request->hiring_request_id);
+            if ($employerUserId && (int) $employerUserId !== (int) $hr->user_id) {
+                return response()->json(['success' => false, 'message' => 'Employer does not match the hiring request owner.'], 422);
+            }
             $employerUserId = $hr->user_id;
+        }
+        $employer = User::find($employerUserId);
+        if (!$employer || $employer->active_profile !== 'Employer') {
+            return response()->json(['success' => false, 'message' => 'Invoices can only be issued to employer accounts.'], 422);
         }
 
         $subtotal = 0;
@@ -101,9 +110,14 @@ class AdminInvoiceController extends Controller
         }
         $tax = round((float) ($request->tax ?? 0), 2);
         $total = round($subtotal + $tax, 2);
+        if ($total <= 0 || $total > 10000000) {
+            return response()->json(['success' => false, 'message' => 'Invoice total must be between 0.01 and 10,000,000.'], 422);
+        }
 
         $invoiceId = DB::transaction(function () use ($request, $employerUserId, $subtotal, $tax, $total, $cleanItems) {
-            $number = 'INV-' . date('Y') . '-' . str_pad((string) (DB::table('invoices')->count() + 1), 4, '0', STR_PAD_LEFT) . '-' . random_int(10, 99);
+            do {
+                $number = 'INV-' . date('Y') . '-' . strtoupper(\Illuminate\Support\Str::random(8));
+            } while (DB::table('invoices')->where('invoice_number', $number)->exists());
             $id = DB::table('invoices')->insertGetId([
                 'invoice_number' => $number,
                 'hiring_request_id' => $request->hiring_request_id,
@@ -137,11 +151,26 @@ class AdminInvoiceController extends Controller
         ], 201);
     }
 
+    private function transition($id, string $to)
+    {
+        $invoice = Invoice::find($id);
+        if (!$invoice) {
+            return [null, response()->json(['success' => false, 'message' => 'Invoice not found.'], 404)];
+        }
+        if (!$invoice->canTransitionTo($to)) {
+            return [null, response()->json([
+                'success' => false,
+                'message' => "Invoice cannot move from {$invoice->status} to {$to}.",
+            ], 422)];
+        }
+        return [$invoice, null];
+    }
+
     public function send($id)
     {
-        $invoice = DB::table('invoices')->find($id);
-        if (!$invoice) {
-            return response()->json(['message' => 'Invoice not found.'], 404);
+        [$invoice, $error] = $this->transition($id, 'sent');
+        if ($error) {
+            return $error;
         }
 
         DB::table('invoices')->where('id', $id)->update([
@@ -152,7 +181,7 @@ class AdminInvoiceController extends Controller
         $employer = User::find($invoice->employer_user_id);
         if ($employer && $employer->email) {
             try {
-                $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+                $frontendUrl = frontendUrl();
                 Mail::to($employer->email)->send(new MustafizNotificationMail(
                     'Invoice ' . $invoice->invoice_number . ' from Mustafiz Foundation',
                     'New Invoice Issued',
@@ -177,9 +206,9 @@ class AdminInvoiceController extends Controller
 
     public function markPaid($id)
     {
-        $invoice = DB::table('invoices')->find($id);
-        if (!$invoice) {
-            return response()->json(['message' => 'Invoice not found.'], 404);
+        [$invoice, $error] = $this->transition($id, 'paid');
+        if ($error) {
+            return $error;
         }
 
         DB::table('invoices')->where('id', $id)->update([
@@ -191,7 +220,7 @@ class AdminInvoiceController extends Controller
         $employer = User::find($invoice->employer_user_id);
         if ($employer && $employer->email) {
             try {
-                $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+                $frontendUrl = frontendUrl();
                 Mail::to($employer->email)->send(new MustafizNotificationMail(
                     'Payment receipt: ' . $invoice->invoice_number,
                     'Invoice Marked Paid',
@@ -215,16 +244,16 @@ class AdminInvoiceController extends Controller
 
     public function cancel($id)
     {
-        $updated = DB::table('invoices')->where('id', $id)->update([
+        [$invoice, $error] = $this->transition($id, 'cancelled');
+        if ($error) {
+            return $error;
+        }
+        DB::table('invoices')->where('id', $id)->update([
             'status' => 'cancelled',
             'updated_at' => now(),
         ]);
 
-        if (!$updated) {
-            return response()->json(['message' => 'Invoice not found.'], 404);
-        }
-
-        return response()->json(['message' => 'Invoice cancelled.']);
+        return response()->json(['success' => true, 'message' => 'Invoice cancelled.']);
     }
 
     public function destroy($id)
@@ -232,6 +261,10 @@ class AdminInvoiceController extends Controller
         $invoice = DB::table('invoices')->find($id);
         if (!$invoice) {
             return response()->json(['message' => 'Invoice not found.'], 404);
+        }
+
+        if (!in_array($invoice->status, ['draft', 'cancelled'], true)) {
+            return response()->json(['success' => false, 'message' => 'Only draft or cancelled invoices can be deleted.'], 422);
         }
 
         DB::transaction(function () use ($id) {

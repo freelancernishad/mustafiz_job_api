@@ -23,7 +23,7 @@ class JobApplicationController extends Controller
     public function join_waiting_list(Request $request)
 {
     // Authenticate user with 'api' guard
-    $user = Auth::guard('api')->user();
+    $user = Auth::guard('user')->user() ?? Auth::guard('api')->user();
 
     if (!$user) {
         return response()->json(['status' => false, 'message' => 'Unauthorized'], 401);
@@ -50,7 +50,11 @@ class JobApplicationController extends Controller
         'area' => 'required|array|min:1',
         'area.*' => 'string|max:255',
         'job_category_id' => 'required|exists:job_categories,id',
-        'certificate' => 'nullable|array',
+        'certificate' => 'nullable|array|max:20',
+        'certificate.*.name' => 'nullable|string|max:255',
+        'certificate.*.certified_from' => 'nullable|string|max:255',
+        'certificate.*.year' => 'nullable|string|max:20',
+        'certificate.*.file' => 'nullable|string|max:2048',
 
     ]);
 
@@ -75,8 +79,10 @@ class JobApplicationController extends Controller
         ], 403);
     }
 
-    // Retrieve the JobCategory name
     $jobCategory = JobCategory::find($request->job_category_id);
+    if (!$jobCategory || ($jobCategory->status ?? 'active') !== 'active') {
+        return response()->json(['status' => false, 'message' => 'Job category is not available.'], 422);
+    }
 
     // Store the applied job data using data from the user
     $Waiting_list = AppliedJob::create([
@@ -118,7 +124,7 @@ class JobApplicationController extends Controller
                 'Date' => now()->format('M d, Y'),
             ]
         ));
-        Mail::to('info@mustafiz.org')->send(new MustafizNotificationMail(
+        Mail::to(config('app.contact_email'))->send(new MustafizNotificationMail(
             subject: 'New waiting list entry: ' . $jobCategory->name,
             heading: 'New waiting list registration',
             greetingName: 'Admin Team',
@@ -155,7 +161,7 @@ class JobApplicationController extends Controller
     public function getWaitingLists(Request $request)
 {
     // Authenticate user with 'api' guard
-    $user = Auth::guard('api')->user();
+    $user = Auth::guard('user')->user() ?? Auth::guard('api')->user();
 
     if (!$user) {
         return response()->json([
@@ -183,7 +189,7 @@ class JobApplicationController extends Controller
     }
 
     // Get per_page value from request, default to 10
-    $perPage = $request->query('per_page', 10);
+    $perPage = clampedPerPage($request->query('per_page'), 10);
 
     // Get status filter from request
     $status = $request->query('status'); // Example values: 'pending', 'approved', 'rejected'
@@ -220,7 +226,7 @@ class JobApplicationController extends Controller
      */
     public function applyForPostedJob(Request $request)
     {
-        $user = Auth::guard('api')->user();
+        $user = Auth::guard('user')->user() ?? Auth::guard('api')->user();
 
         if (!$user) {
             return response()->json(['status' => false, 'message' => 'Unauthorized'], 401);
@@ -249,15 +255,19 @@ class JobApplicationController extends Controller
             'date_of_birth' => 'nullable|date',
 
             // Optional applied job fields
-            'describe_yourself' => 'nullable|string',
-            'resume' => 'nullable|mimes:pdf,doc,docx,jpg,jpeg,png',
-            'cover_letter' => 'nullable|string',
-            'experience' => 'nullable|string',
+            'describe_yourself' => 'nullable|string|max:5000',
+            'resume' => 'nullable|file|mimes:pdf,doc,docx,jpg,jpeg,png|max:5120',
+            'cover_letter' => 'nullable|string|max:10000',
+            'experience' => 'nullable|string|max:255',
             'preferred_contact_method' => 'nullable|in:email,phone',
             'on_call_status' => 'nullable|in:Stand by,On-call',
 
 
-            'certificate' => 'nullable|array',
+            'certificate' => 'nullable|array|max:20',
+        'certificate.*.name' => 'nullable|string|max:255',
+        'certificate.*.certified_from' => 'nullable|string|max:255',
+        'certificate.*.year' => 'nullable|string|max:20',
+        'certificate.*.file' => 'nullable|string|max:2048',
         ]);
 
         if ($validator->fails()) {
@@ -269,25 +279,44 @@ class JobApplicationController extends Controller
         }
 
         $postJobId = $request->post_job_id;
-
-
-
         $jobCategoryId = $request->job_category_id;
+        $category = null;
 
-        if(!$request->job_category_id){
-            $getPostJob = PostJob::find($postJobId);
-            $jobCategory = $getPostJob->category;
-            $category = $jobCategory;
-            $jobCategoryId = JobCategory::where('name', $jobCategory)->first()->id;
-        }else{
-            $jobCategory = JobCategory::find($jobCategoryId)->name;
-            $category = $jobCategory;
+        if ($postJobId) {
+            // Only open jobs accept applications (#29); the category always
+            // comes from the job itself, never from the client.
+            $postJob = PostJob::find($postJobId);
+            if (!$postJob || $postJob->status !== 'open') {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'This job is not open for applications.',
+                ], 422);
+            }
+            $category = $postJob->category;
+            $jobCategoryId = JobCategory::where('name', $category)->value('id') ?? $jobCategoryId;
+        } else {
+            $jobCategory = JobCategory::find($jobCategoryId);
+            if (!$jobCategory || ($jobCategory->status ?? 'active') !== 'active') {
+                return response()->json(['status' => false, 'message' => 'Job category is not available.'], 422);
+            }
+            $category = $jobCategory->name;
+            // Category-only applications: one per seeker per category
+            // (previously unlimited duplicates).
+            $alreadyAppliedCategory = AppliedJob::where('job_category_id', $jobCategoryId)
+                ->where('job_seeker_id', optional($user->jobSeeker)->id)
+                ->where('job_type', 'hiring_request_apply')
+                ->whereNull('post_job_id')
+                ->exists();
+            if ($alreadyAppliedCategory) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'You have already applied for this category.',
+                ], 403);
+            }
         }
 
-
         // Prevent duplicate application for same job post
-        $alreadyApplied = AppliedJob::where('post_job_id', $postJobId)
-            ->where('job_category_id', $jobCategoryId)
+        $alreadyApplied = $postJobId && AppliedJob::where('post_job_id', $postJobId)
             ->where('job_seeker_id', optional($user->jobSeeker)->id)
             ->exists();
 
@@ -363,7 +392,7 @@ class JobApplicationController extends Controller
             'describe_yourself' => $request->describe_yourself,
             'cover_letter' => $request->cover_letter,
             'experience' => $request->experience,
-            'preferred_contact_mehtod' => $request->preferred_contact_method,
+            'preferred_contact_method' => $request->preferred_contact_method,
             'on_call_status' => $request->on_call_status,
             'certificate' => $request->certificate,
             'job_type' => 'hiring_request_apply', // Set job_type to 'hiring_request_apply'
@@ -374,10 +403,13 @@ class JobApplicationController extends Controller
             $appliedJob->saveInterestFile($request->file('interest_file'));
         }
 
-        // Save resume file if present
+        // Save resume file if present; otherwise fall back to profile resume.
         if ($request->hasFile('resume')) {
             $resumePath = uploadFileToS3($request->file('resume'), 'resumes/' . $jobSeeker->id);
             $appliedJob->resume = $resumePath;
+            $appliedJob->save();
+        } elseif (!empty($jobSeeker->resume)) {
+            $appliedJob->resume = $jobSeeker->resume;
             $appliedJob->save();
         }
 
@@ -398,7 +430,7 @@ class JobApplicationController extends Controller
                     'Submitted' => now()->format('M d, Y'),
                 ]
             ));
-            Mail::to('info@mustafiz.org')->send(new MustafizNotificationMail(
+            Mail::to(config('app.contact_email'))->send(new MustafizNotificationMail(
                 subject: 'New job application: ' . $jobTitle,
                 heading: 'New application submitted',
                 greetingName: 'Admin Team',
@@ -435,7 +467,7 @@ class JobApplicationController extends Controller
      */
     public function getPostedJobApplications(Request $request)
     {
-        $user = Auth::guard('api')->user();
+        $user = Auth::guard('user')->user() ?? Auth::guard('api')->user();
 
         if (!$user) {
             return response()->json(['status' => false, 'message' => 'Unauthorized access.'], 401);
@@ -454,7 +486,7 @@ class JobApplicationController extends Controller
             return response()->json(['status' => false, 'message' => 'JobSeeker profile not found.'], 404);
         }
 
-        $perPage = $request->query('per_page', 10);
+        $perPage = clampedPerPage($request->query('per_page'), 10);
         $postJobId = $request->query('post_job_id');
 
         $query = AppliedJob::with('postJob')->where('job_seeker_id', $jobSeeker->id)

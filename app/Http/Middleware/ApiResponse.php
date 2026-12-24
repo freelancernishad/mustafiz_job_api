@@ -4,71 +4,88 @@ namespace App\Http\Middleware;
 
 use Closure;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class ApiResponse
 {
     /**
-     * Handle an incoming request.
+     * Wrap JSON API responses in the established envelope while preserving
+     * the real HTTP status code (#24). Non-JSON / binary / streamed
+     * responses (downloads, PDFs) pass through untouched.
      *
-     * @param  \Illuminate\Http\Request  $request
-     * @param  \Closure  $next
-     * @return mixed
+     * Envelope (backward compatible with the previous shape):
+     *   { success, message, data, isError, error, status_code }
+     * where `data` is the controller's original JSON body, exactly as
+     * before, so existing frontend parsing (data.data / data.token ...)
+     * keeps working. `success`/`message` mirror the inner body when present.
      */
     public function handle(Request $request, Closure $next)
     {
-
-        // Skip ApiResponse middleware for OPTIONS preflight and /files/{path} routes
-        if ($request->isMethod('OPTIONS') || $request->is('files/*')) {
-
-            return $next($request);
-        }
-
-        // Capture the response
         $response = $next($request);
 
-        // Check if the response is a valid Response object
-        if ($response instanceof Response) {
-            // Decode the response content if it's JSON
-            $responseData = json_decode($response->getContent(), true) ?? [];
-
-            // Initialize the formatted response structure
-            $formattedResponse = [
-                // 'encoded' => [
-                    'data' => $responseData,
-                    'isError' => false,
-                    'error' => null,
-                    'status_code' => $response->status(),
-                // ],
-                // 'jrn' => microtime(true) * 10000,
-            ];
-
-            // Check if the response status indicates an error (>=400)
-            if ($response->status() >= 400) {
-                // $formattedResponse['encoded']['isError'] = true;
-                $formattedResponse['isError'] = true;
-
-                // Extract the error message from response data or use a default error message
-                $errorMessage = $responseData['error'] ?? 'An error occurred';
-
-                // Set the error details in the response structure
-                // $formattedResponse['encoded']['error'] = [
-                $formattedResponse['error'] = [
-                    'code' => $response->status(),
-                    'message' => Response::$statusTexts[$response->status()] ?? 'Unknown error',
-                    'errMsg' => $errorMessage,
-                ];
-
-                // Adjust status code if necessary
-                // $formattedResponse['encoded']['status_code'] = $response->status();
-                $formattedResponse['status_code'] = $response->status();
-            }
-
-            // Return a 200 status code with the formatted response for consistency
-            return response()->json($formattedResponse, 200);
+        if ($request->isMethod('OPTIONS')
+            || $response instanceof BinaryFileResponse
+            || $response instanceof StreamedResponse
+            || !$response instanceof Response) {
+            return $response;
         }
 
-        // If the response is not an instance of Response, return it as is
-        return $response;
+        $contentType = (string) $response->headers->get('Content-Type', '');
+        if (!str_contains($contentType, 'json')) {
+            return $response;
+        }
+
+        $decoded = json_decode($response->getContent(), true);
+        if (!is_array($decoded)) {
+            return $response;
+        }
+
+        if (array_key_exists('isError', $decoded) && array_key_exists('status_code', $decoded)) {
+            return $response;
+        }
+
+        $status = $response->status();
+        $isError = $status >= 400;
+
+        $message = $decoded['message'] ?? $decoded['error'] ?? null;
+        if (is_array($message)) {
+            $message = null;
+        }
+        if ($message === null && isset($decoded['errors']) && is_array($decoded['errors'])) {
+            $first = collect($decoded['errors'])->flatten()->first();
+            $message = is_string($first) ? $first : null;
+        }
+
+        $formatted = [
+            'success' => $decoded['success'] ?? !$isError,
+            'message' => $message ?? ($isError ? (Response::$statusTexts[$status] ?? 'An error occurred') : 'Success'),
+            'data' => $decoded,
+            'isError' => $isError,
+            'error' => $isError ? [
+                'code' => $status,
+                'message' => Response::$statusTexts[$status] ?? 'Unknown error',
+                'errMsg' => $message ?? 'An error occurred',
+                'errors' => $decoded['errors'] ?? null,
+            ] : null,
+            'status_code' => $status,
+        ];
+
+        $json = response()->json($formatted, $status);
+
+        foreach ($response->headers->all() as $key => $values) {
+            if (in_array(strtolower($key), ['content-type', 'content-length'], true)) {
+                continue;
+            }
+            foreach ($values as $value) {
+                $json->headers->set($key, $value, false);
+            }
+        }
+        foreach ($response->headers->getCookies() as $cookie) {
+            $json->headers->setCookie($cookie);
+        }
+
+        return $json;
     }
 }

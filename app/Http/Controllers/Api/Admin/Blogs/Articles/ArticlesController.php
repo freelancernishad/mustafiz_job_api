@@ -13,9 +13,10 @@ class ArticlesController extends Controller
     /**
      * Display a listing of the articles.
      */
-    public function index()
+    public function index(Request $request)
     {
-        $articles = Article::with('categories')->get(); // Fetch articles with categories
+        $articles = Article::with('categories')->latest()
+            ->paginate(clampedPerPage($request->input('per_page'), 15));
         return response()->json($articles, 200);
     }
 
@@ -26,21 +27,26 @@ class ArticlesController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'title' => 'required|string|max:255',
-            'slug' => 'required|string|unique:articles,slug',
-            'content' => 'required|string',
-            'category_ids' => 'required|array|exists:categories,id',
-            'banner_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,svg|max:2048', // Validate the banner image
+            'slug' => 'required|string|max:255|regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/|unique:articles,slug',
+            'content' => 'required|string|max:100000',
+            'status' => 'nullable|in:draft,published,archived',
+            'category_ids' => 'nullable|array|max:50',
+            'category_ids.*' => 'integer|exists:categories,id',
+            'banner_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 400);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
-        // Create the article
-        $article = Article::create($request->only(['title', 'slug', 'content']));
-
-        // Attach the selected categories to the article
-        $article->categories()->attach($request->category_ids);
+        $data = $validator->validated();
+        $article = Article::create([
+            'title' => $data['title'],
+            'slug' => $data['slug'],
+            'content' => sanitizeHtml($data['content']),
+            'status' => $data['status'] ?? 'draft',
+        ]);
+        $article->categories()->sync($data['category_ids'] ?? []);
 
         // Handle the banner image upload if provided
         if ($request->hasFile('banner_image')) {
@@ -71,14 +77,16 @@ class ArticlesController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'title' => 'required|string|max:255',
-            'slug' => 'required|string|unique:articles,slug,' . $id,
-            'content' => 'required|string',
-            'category_ids' => 'required|array|exists:categories,id',
-            'banner_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,svg|max:2048', // Validate the banner image
+            'slug' => 'required|string|max:255|regex:/^[a-z0-9]+(?:-[a-z0-9]+)*$/|unique:articles,slug,' . $id,
+            'content' => 'required|string|max:100000',
+            'status' => 'nullable|in:draft,published,archived',
+            'category_ids' => 'nullable|array|max:50',
+            'category_ids.*' => 'integer|exists:categories,id',
+            'banner_image' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 400);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
         $article = Article::find($id);
@@ -87,11 +95,14 @@ class ArticlesController extends Controller
             return response()->json(['message' => 'Article not found'], 404);
         }
 
-        // Update the article
-        $article->update($request->only(['title', 'slug', 'content']));
-
-        // Sync the categories (replace all old categories)
-        $article->categories()->sync($request->category_ids);
+        $data = $validator->validated();
+        $article->update([
+            'title' => $data['title'],
+            'slug' => $data['slug'],
+            'content' => sanitizeHtml($data['content']),
+            'status' => $data['status'] ?? $article->status,
+        ]);
+        $article->categories()->sync($data['category_ids'] ?? []);
 
         // Handle the banner image upload if provided
         if ($request->hasFile('banner_image')) {
@@ -134,7 +145,7 @@ class ArticlesController extends Controller
             return response()->json(['message' => 'Article not found'], 404);
         }
 
-        $article->categories()->attach($request->category_id);
+        $article->categories()->syncWithoutDetaching([$request->category_id]);
 
         return response()->json(['message' => 'Category added to the article', 'article' => $article], 200);
     }
@@ -191,7 +202,7 @@ class ArticlesController extends Controller
             // Get all articles associated with the category and all its descendants
             $articles = Article::whereHas('categories', function ($query) use ($category) {
                 $query->whereIn('categories.id', $category->descendantsAndSelf()->pluck('id'));
-            })->get();
+            })->paginate(clampedPerPage($request->input('per_page'), 15));
 
             return response()->json($articles, 200);
         }
@@ -208,7 +219,7 @@ class ArticlesController extends Controller
             // Get all articles associated with the category and all its descendants
             $articles = Article::whereHas('categories', function ($query) use ($category) {
                 $query->whereIn('categories.id', $category->descendantsAndSelf()->pluck('id'));
-            })->get();
+            })->paginate(clampedPerPage($request->input('per_page'), 15));
 
             return response()->json($articles, 200);
         }

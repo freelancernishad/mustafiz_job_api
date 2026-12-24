@@ -62,19 +62,26 @@ class HiringConsultationRequestController extends Controller
             }
         }
 
+        if ($user && $user->active_profile === 'JobSeeker' && !$user->employer) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Hiring consultation is available for employer accounts.',
+            ], 403);
+        }
+
         $validator = Validator::make($request->all(), [
-            'full_name' => 'required|string',
-            'email' => 'required|email',
-            'phone_number' => 'nullable|string',
-            'company_name' => 'nullable|string',
-            'industry_sector' => 'nullable|string',
-            'company_size' => 'nullable|string',
-            'company_description' => 'nullable|string',
-            'hiring_needs' => 'required|string',
-            'number_of_positions' => 'required|string',
-            'hiring_urgency' => 'required|string',
-            'preferred_consultation_date' => 'nullable|date',
-            'additional_info' => 'nullable|string',
+            'full_name' => 'required|string|max:255',
+            'email' => 'required|email|max:255',
+            'phone_number' => 'nullable|string|max:30',
+            'company_name' => 'nullable|string|max:255',
+            'industry_sector' => 'nullable|string|max:255',
+            'company_size' => 'nullable|string|max:100',
+            'company_description' => 'nullable|string|max:5000',
+            'hiring_needs' => 'required|string|max:5000',
+            'number_of_positions' => 'required|integer|min:1|max:10000',
+            'hiring_urgency' => 'required|string|max:100',
+            'preferred_consultation_date' => 'nullable|date|after_or_equal:today',
+            'additional_info' => 'nullable|string|max:5000',
         ]);
 
         if ($validator->fails()) {
@@ -107,7 +114,7 @@ class HiringConsultationRequestController extends Controller
 
         // Notify requester and admin
         try {
-            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $frontendUrl = frontendUrl();
             $details = [
                 'Reference ID' => '#' . $consultation->id,
                 'Company' => $consultation->company_name ?: 'Not specified',
@@ -130,7 +137,7 @@ class HiringConsultationRequestController extends Controller
                 $frontendUrl . '/employer'
             ));
 
-            \Illuminate\Support\Facades\Mail::to('info@mustafiz.org')->send(new \App\Mail\MustafizNotificationMail(
+            \Illuminate\Support\Facades\Mail::to(config('app.contact_email'))->send(new \App\Mail\MustafizNotificationMail(
                 'New Consultation Request #' . $consultation->id . ' from ' . $consultation->full_name,
                 'New Hiring Consultation Booked',
                 [
@@ -152,8 +159,8 @@ class HiringConsultationRequestController extends Controller
     // List all requests for authenticated user
     public function index()
     {
-        $user = Auth::user();
-        $perPage = request()->get('per_page', 15);
+        $user = Auth::guard('user')->user() ?? Auth::user();
+        $perPage = clampedPerPage(request()->get('per_page'), 15);
         $requests = HiringConsultationRequest::with('user')->where('user_id', $user->id)
             ->latest()
             ->paginate($perPage);

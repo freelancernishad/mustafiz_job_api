@@ -13,14 +13,14 @@ class PostJobController extends Controller
 {
     public function index(Request $request)
     {
-        $query = PostJob::query();
+        $query = PostJob::query()->withCount('jobApplications');
 
         $search = $request->input('search', $request->input('title'));
         if (!empty($search)) {
-            $query->where('title', 'like', '%' . $search . '%');
+            $query->where('title', 'like', '%' . escapeLike((string) $search) . '%');
         }
 
-        if ($request->filled('status')) {
+        if ($request->filled('status') && in_array($request->input('status'), ['open', 'closed', 'draft', 'assigned'], true)) {
             $query->where('status', $request->input('status'));
         }
 
@@ -28,14 +28,11 @@ class PostJobController extends Controller
             $category = trim((string) $request->input('category'));
             $query->where(function ($q) use ($category) {
                 $q->where('category', $category)
-                  ->orWhere('category', 'like', '%' . $category . '%');
+                  ->orWhere('category', 'like', '%' . escapeLike($category) . '%');
             });
         }
 
-        $perPage = (int) $request->input('per_page', 10);
-        if ($perPage < 1 || $perPage > 100) {
-            $perPage = 10;
-        }
+$perPage = clampedPerPage($request->input('per_page'), 10);
 
         return $query->latest()->paginate($perPage);
     }
@@ -110,6 +107,10 @@ class PostJobController extends Controller
             }
         }
 
+        if (isset($data['description'])) {
+            $data['description'] = sanitizeHtml($data['description']);
+        }
+
         // Check for duplicate hiring_request_id + category
         if (
             isset($data['hiring_request_id']) &&
@@ -165,6 +166,9 @@ class PostJobController extends Controller
             }
         }
 
+        if (isset($data['description'])) {
+            $data['description'] = sanitizeHtml($data['description']);
+        }
         $postJob->update($data);
 
         return response()->json($postJob);
@@ -172,6 +176,9 @@ class PostJobController extends Controller
 
     public function destroy(PostJob $postJob)
     {
+        if ($postJob->jobApplications()->exists()) {
+            return response()->json(['success' => false, 'message' => 'Job has applications and cannot be deleted. Close it instead.'], 422);
+        }
         $postJob->delete();
 
         return response()->json(['message' => 'PostJob deleted successfully']);

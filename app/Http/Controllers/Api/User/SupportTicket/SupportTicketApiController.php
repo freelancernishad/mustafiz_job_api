@@ -11,9 +11,12 @@ use Illuminate\Support\Facades\Validator;
 class SupportTicketApiController extends Controller
 {
     // Get all support tickets for the authenticated user
-    public function index()
+    public function index(Request $request)
     {
-        $tickets = SupportTicket::where('user_id', Auth::id())->orderBy('id', 'desc')->get();
+        $tickets = SupportTicket::where('user_id', (Auth::guard('user')->id() ?? Auth::id()))
+            ->orderBy('id', 'desc')
+            ->limit(clampedPerPage($request->input('per_page'), 50))
+            ->get();
         return response()->json($tickets, 200);
     }
 
@@ -22,8 +25,8 @@ class SupportTicketApiController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'subject' => 'required|string|max:255',
-            'message' => 'required|string',
-            'priority' => 'nullable|string',
+            'message' => 'required|string|max:5000',
+            'priority' => 'nullable|string|in:low,medium,high,urgent',
             'attachment' => 'nullable|file|mimes:jpg,jpeg,png,pdf,docx|max:2048', // Validate attachment
         ]);
 
@@ -33,10 +36,11 @@ class SupportTicketApiController extends Controller
 
         // Create the ticket
         $ticket = SupportTicket::create([
-            'user_id' => Auth::id(),
+            'user_id' => (Auth::guard('user')->id() ?? Auth::id()),
             'subject' => $request->subject,
             'message' => $request->message,
-            'priority' => $request->priority,
+            'priority' => $request->priority ?? 'medium',
+            'status' => 'open',
         ]);
 
         // Handle attachment if present
@@ -51,7 +55,7 @@ class SupportTicketApiController extends Controller
     public function show(SupportTicket $ticket)
     {
         // Ensure the ticket belongs to the authenticated user
-        if ($ticket->user_id !== Auth::id()) {
+        if ($ticket->user_id !== (Auth::guard('user')->id() ?? Auth::id())) {
             return response()->json(['message' => 'Unauthorized access.'], 403);
         }
 
@@ -62,14 +66,14 @@ class SupportTicketApiController extends Controller
     public function update(Request $request, SupportTicket $ticket)
     {
         // Ensure the ticket belongs to the authenticated user
-        if ($ticket->user_id !== Auth::id()) {
+        if ($ticket->user_id !== (Auth::guard('user')->id() ?? Auth::id())) {
             return response()->json(['message' => 'Unauthorized access.'], 403);
         }
 
         $validator = Validator::make($request->all(), [
             'subject' => 'nullable|string|max:255',
-            'message' => 'nullable|string',
-            'priority' => 'nullable|string',
+            'message' => 'nullable|string|max:5000',
+            'priority' => 'nullable|string|in:low,medium,high,urgent',
             'attachment' => 'nullable|file|mimes:jpg,jpeg,png,pdf,docx|max:2048', // Validate attachment
         ]);
 
@@ -78,7 +82,7 @@ class SupportTicketApiController extends Controller
         }
 
         // Update the ticket details
-        $ticket->update($request->only('subject', 'message', 'priority'));
+        $ticket->update(array_filter($request->only('subject', 'message', 'priority'), fn ($v) => $v !== null));
 
         // Handle attachment if present
         if ($request->hasFile('attachment')) {

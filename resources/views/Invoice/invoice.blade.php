@@ -149,7 +149,7 @@
 
                 <tr>
                     <td  style="text-align: left">
-                        <img src="https://marketing.zsi.ai/_next/image?url=%2FLogo.png&w=256&q=75" width="140px" alt="Company Logo">
+                        <strong style="font-size:20px;">{{ config('app.name', 'Mustafiz Foundation') }}</strong>
                         <h1>Invoice</h1>
                         <p>Invoice #{{ $data->id }}</p>
 
@@ -159,7 +159,7 @@
                         @php
                             $qrurl = url("package/invoice/$data->id");
                         @endphp
-                        <img src="https://api.qrserver.com/v1/create-qr-code/?data={{ $qrurl }}&size=80x80" class="qr-code" alt="QR Code">
+                        <div style="font-size:10px;word-break:break-all;">{{ $qrurl }}</div>
 
                     </td>
                 </tr>
@@ -179,8 +179,8 @@
 
                 <td class="company-column">
                     <h3></h3>
-                    <span>Zsi Marketing</span><br>
-                    <span>marketing@zsi.ai</span><br>
+                    <span>{{ config('app.name', 'Mustafiz Foundation') }}</span><br>
+                    <span>{{ config('app.contact_email') }}</span><br>
                     <span>74-09 37th Avenue</span><br>
                     <span>Suite 2038, Jackson Heights</span><br>
                     <span>NY 11372</span>
@@ -269,7 +269,7 @@
         <!-- Footer -->
         <div class="footer">
             <p>Thank you for your business!</p>
-            <p>If you have any questions, please contact us at marketing@zsi.ai</p>
+            <p>If you have any questions, please contact us at {{ config('app.contact_email') }}</p>
         </div>
     </div>
 

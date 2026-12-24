@@ -2,33 +2,32 @@
 
 namespace App\Http\Middleware;
 
-use App\Models\TokenBlacklist; // Import your TokenBlacklist model
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 class AuthenticateUser
 {
-    /**
-     * Handle an incoming request.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @param  \Closure  $next
-     * @return mixed
-     */
     public function handle(Request $request, Closure $next)
     {
-        // Get the Bearer token from the Authorization header
         $token = $request->bearerToken();
 
-        // Check if the token is blacklisted
-        if ($token && TokenBlacklist::where('token', $token)->exists()) {
-            return response()->json([], 401);
+        if (!$token || tokenIsBlacklisted($token) || tokenGuardClaim($token) !== 'user') {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
         }
 
-        // Check if the user is authenticated
-        if (!Auth::guard('user')->check()) {
-            return response()->json([], 401);
+        $user = Auth::guard('user')->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
+
+        // OTP bypass fix (#3): an unverified account must not use protected routes.
+        if (empty($user->email_verified_at)) {
+            return response()->json(['success' => false, 'message' => 'Email not verified. Please verify your email first.'], 403);
+        }
+
+        if (tokenIssuedBeforeRevocation($token, $user)) {
+            return response()->json(['success' => false, 'message' => 'Token has been revoked. Please log in again.'], 401);
         }
 
         return $next($request);

@@ -32,28 +32,34 @@ class SendJobAlerts extends Command
                 continue;
             }
 
-            $since = $alert->last_sent_at
-                ? $alert->last_sent_at
-                : now()->subDays($alert->frequency === 'weekly' ? 7 : 1);
+            // Respect frequency: weekly alerts only fire once a week (#37).
+            $windowDays = $alert->frequency === 'weekly' ? 7 : 1;
+            if ($alert->last_sent_at && \Carbon\Carbon::parse($alert->last_sent_at)->gt(now()->subDays($windowDays))) {
+                continue;
+            }
+            $since = $alert->last_sent_at ?: now()->subDays($windowDays);
 
             $query = PostJob::where('status', 'open')->where('created_at', '>', $since);
             if (!empty($alert->keyword)) {
-                $query->where('title', 'like', '%' . $alert->keyword . '%');
+                $query->where('title', 'like', '%' . escapeLike($alert->keyword) . '%');
             }
             if (!empty($alert->category)) {
-                $query->where('category', 'like', '%' . $alert->category . '%');
+                $query->where('category', 'like', '%' . escapeLike($alert->category) . '%');
             }
             if (!empty($alert->location)) {
-                $query->where('location', 'like', '%' . $alert->location . '%');
+                $query->where('location', 'like', '%' . escapeLike($alert->location) . '%');
             }
 
             $matches = $query->limit(5)->get();
             if ($matches->isEmpty()) {
+                // Do NOT stamp last_sent_at: that burned the daily/weekly
+                // window and jobs posted right after a no-match run were
+                // never sent.
                 continue;
             }
 
             try {
-                $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+                $frontendUrl = frontendUrl();
                 $titles = $matches->pluck('title')->implode(', ');
                 Mail::to($user->email)->send(new MustafizNotificationMail(
                     $matches->count() . ' new matching job(s) on Mustafiz Foundation',

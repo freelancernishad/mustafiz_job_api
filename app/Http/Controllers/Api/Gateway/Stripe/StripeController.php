@@ -6,386 +6,347 @@ use Carbon\Carbon;
 use Stripe\Stripe;
 use Stripe\Webhook;
 use App\Models\User;
+use App\Models\Coupon;
+use App\Models\Invoice;
 use App\Models\Payment;
-use Stripe\PaymentIntent;
 use App\Models\UserPackage;
+use App\Models\CouponUsage;
 use Illuminate\Http\Request;
-use Stripe\Checkout\Session;
-use App\Models\UserPackageAddon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Auth;
 use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\Validator;
 
 class StripeController extends Controller
 {
-    // Set up Stripe API key
     public function __construct()
     {
-        Stripe::setApiKey(config('STRIPE_SECRET'));
+        Stripe::setApiKey(config('services.stripe.secret'));
     }
 
-    // Create a payment session for Stripe Checkout
+    /**
+     * Authenticated checkout. Client-sent amount/currency are ignored —
+     * the helper prices everything from the DB record (#4).
+     */
     public function createCheckoutSession(Request $request)
     {
-        // Get the authenticated user's ID
-        $userId = auth()->id();
-
-        // Validate incoming data
         $validator = Validator::make($request->all(), [
-            'amount' => 'required|numeric|min:1',
-            'currency' => 'required|string|size:3',
-            'success_url' => 'required|url',
-            'cancel_url' => 'required|url',
-            'coupon_id' => 'nullable|exists:coupons,id',
-            'payable_type' => 'nullable|string',
-            'payable_id' => 'nullable|integer',
+            'payable_type' => 'nullable|string|in:Package,Invoice,App\\Models\\Package,App\\Models\\Invoice',
+            'payable_id' => 'required|integer|min:1',
+            'package_id' => 'nullable|integer|min:1',
+            'invoice_id' => 'nullable|integer|min:1',
+            'discount_months' => 'nullable|integer|min:1|max:36',
+            'addon_ids' => 'nullable|array|max:20',
+            'addon_ids.*' => 'integer|exists:package_addons,id',
+            'coupon_id' => 'nullable|integer|exists:coupons,id',
+            'coupon_code' => 'nullable|string|max:100',
+            'business_name' => 'nullable|string|max:255',
+            'is_recurring' => 'nullable|boolean',
+            'success_url' => 'nullable|url|max:2048',
+            'cancel_url' => 'nullable|url|max:2048',
         ]);
-
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 422);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
-        try {
-            // Add authenticated user ID to the validated data
-            $validatedData = $validator->validated();
-            $validatedData['user_id'] = $userId;
+        $data = $validator->validated();
+        $data['user_id'] = Auth::guard('user')->id();
+        $data['payable_type'] = $data['payable_type'] ?? 'Package';
 
-            // Pass validated data to the helper function
-            return createStripeCheckoutSession($validatedData);
-        } catch (\Exception $e) {
-            return response()->json(['error' => $e->getMessage()], 500);
-        }
+        return createStripeCheckoutSession($data);
     }
 
+    /** Pay-now for an employer invoice — amount from the invoice (#58). */
+    public function payInvoice(Request $request, $invoiceId)
+    {
+        $validator = Validator::make($request->all(), [
+            'success_url' => 'nullable|url|max:2048',
+            'cancel_url' => 'nullable|url|max:2048',
+        ]);
+        if ($validator->fails()) {
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
+        }
+
+        return createStripeCheckoutSession([
+            'user_id' => Auth::guard('user')->id(),
+            'payable_type' => 'Invoice',
+            'payable_id' => (int) $invoiceId,
+            'success_url' => $request->input('success_url'),
+            'cancel_url' => $request->input('cancel_url'),
+        ]);
+    }
 
     public function handleWebhook(Request $request)
     {
-        // Set your Stripe webhook secret
-        $endpointSecret = config('STRIPE_WEBHOOK_SECRET');
-
-        // Get the payload and signature header
-        $payload = $request->getContent();
-        $sigHeader = $request->header('Stripe-Signature');
+        $endpointSecret = config('services.stripe.webhook_secret');
+        if (!$endpointSecret) {
+            Log::error('Stripe webhook secret is not configured.');
+            return response()->json(['success' => false, 'message' => 'Webhook not configured.'], 503);
+        }
 
         try {
-            // Verify the webhook signature
-            $event = Webhook::constructEvent($payload, $sigHeader, $endpointSecret);
+            $event = Webhook::constructEvent(
+                $request->getContent(),
+                $request->header('Stripe-Signature'),
+                $endpointSecret
+            );
+        } catch (\Throwable $e) {
+            Log::warning('Stripe webhook signature verification failed.');
+            return response()->json(['success' => false, 'message' => 'Invalid webhook signature.'], 400);
+        }
 
-            // Handle the event
+        // Idempotency (#16): each Stripe event is processed at most once.
+        try {
+            DB::table('stripe_events')->insert([
+                'event_id' => $event->id,
+                'type' => $event->type,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (\Illuminate\Database\QueryException $e) {
+            return response()->json(['success' => true, 'message' => 'Event already processed.'], 200);
+        }
+
+        try {
             switch ($event->type) {
                 case 'checkout.session.completed':
-                    // Handle successful checkout session (one-time or subscription)
-                    $session = $event->data->object;
-
-                    // Find the payment record (only for one-time payments)
-                    if ($session->mode === 'payment') {
-                        $payment = Payment::where('session_id', $session->id)->first();
-                        if ($payment) {
-                            // Update payment status
-                            $payment->update([
-                                'status' => 'completed',
-                                'paid_at' => now(),
-                                'response_data' => json_encode($event),
-                            ]);
-
-                            // If this is a package purchase, create or update the UserPackage
-                            if ($payment->payable_type === 'App\\Models\\Package') {
-                                $userPackage = UserPackage::updateOrCreate(
-                                    ['id' => $payment->user_package_id], // Use the user_package_id if it exists
-                                    [
-                                        'user_id' => $payment->user_id,
-                                        'package_id' => $payment->payable_id,
-                                        'business_name' => $payment->business_name,
-                                        'started_at' => now(),
-                                        'ends_at' => now()->addMonths($payment->discount_months ?? 1), // Default to 1 month
-                                        'stripe_subscription_id' => $session->subscription, // For recurring payments
-                                        'stripe_customer_id' => $session->customer, // For recurring payments
-                                        'status' => 'active',
-                                    ]
-                                );
-
-                                // Update the payment with the UserPackage ID
-                                $payment->update(['user_package_id' => $userPackage->id]);
-
-                                // Save PaymentMethod details
-                                $this->savePaymentMethodDetails($userPackage, $session->customer);
-                            }
-                        }
-                    }
+                    $this->handleCheckoutCompleted($event->data->object);
                     break;
-
                 case 'invoice.payment_succeeded':
-                    // Handle successful subscription payment
-                    $invoice = $event->data->object;
-
-                    // Find the UserPackage by Stripe subscription ID
-                    $userPackage = UserPackage::where('stripe_subscription_id', $invoice->subscription)->first();
-
-                    // If UserPackage does not exist, create it
-                    if (!$userPackage) {
-                        // Retrieve the Stripe subscription to get details
-                        $stripeSubscription = \Stripe\Subscription::retrieve($invoice->subscription);
-
-                        // Retrieve the package ID from the subscription metadata or other source
-                        $packageId = $stripeSubscription->metadata->package_id ?? null; // Adjust based on your metadata
-
-                        // Retrieve the user ID from the Stripe customer
-                        $stripeCustomer = \Stripe\Customer::retrieve($stripeSubscription->customer);
-                        $user = User::where('stripe_customer_id', $stripeCustomer->id)->first();
-
-                        if ($user && $packageId) {
-                            // Create a new UserPackage
-                            $userPackage = UserPackage::create([
-                                'user_id' => $user->id,
-                                'package_id' => $packageId,
-                                'business_name' => $stripeSubscription->metadata->business_name ?? null, // Adjust based on your metadata
-                                'started_at' => now(),
-                                'ends_at' => now()->addMonths(1), // Default to 1 month (adjust as needed)
-                                'stripe_subscription_id' => $invoice->subscription,
-                                'stripe_customer_id' => $stripeSubscription->customer,
-                                'status' => 'active',
-                            ]);
-                        } else {
-                            Log::error("User or package not found for Stripe subscription: {$invoice->subscription}");
-                            return response()->json(['error' => 'User or package not found'], 400);
-                        }
-                    }
-
-                    // Save PaymentMethod details
-                    $this->savePaymentMethodDetails($userPackage, $invoice->customer);
-
-                    // Create a new payment record for the successful charge
-                    $payment = Payment::create([
-                        'user_id' => $userPackage->user_id,
-                        'gateway' => 'stripe',
-                        'amount' => $invoice->amount_paid / 100, // Convert from cents to dollars
-                        'currency' => $invoice->currency,
-                        'status' => 'completed',
-
-                        'paid_at' => now(),
-                        'payable_type' => 'App\\Models\\Package',
-                        'payable_id' => $userPackage->package_id,
-                        'user_package_id' => $userPackage->id,
-                        'business_name' => $userPackage->business_name,
-                        'is_recurring' => true,
-                        'response_data' => json_encode($event),
-                    ]);
-
-                    // Update the next billing date
-                    $userPackage->update([
-                        'next_billing_at' => Carbon::createFromTimestamp($invoice->lines->data[0]->period->end),
-                    ]);
-
-                    // Update UserPackageAddons with the payment ID
-                    UserPackageAddon::where('user_id', $userPackage->user_id)
-                        ->where('package_id', $userPackage->package_id)
-                        ->update(['purchase_id' => $payment->id]);
-
+                    $this->handleInvoicePaymentSucceeded($event->data->object);
                     break;
-
                 case 'invoice.payment_failed':
-                    // Handle failed subscription payment
-                    $invoice = $event->data->object;
-
-                    // Find the UserPackage by Stripe subscription ID
-                    $userPackage = UserPackage::where('stripe_subscription_id', $invoice->subscription)->first();
-                    if ($userPackage) {
-                        // Create a new payment record for the failed charge
-                        Payment::create([
-                            'user_id' => $userPackage->user_id,
-                            'gateway' => 'stripe',
-                            'amount' => $invoice->amount_due / 100, // Convert from cents to dollars
-                            'currency' => $invoice->currency,
-                            'status' => 'failed',
-
-                            'payable_type' => 'App\\Models\\Package',
-                            'payable_id' => $userPackage->package_id,
-                            'business_name' => $userPackage->business_name,
-                            'is_recurring' => true,
-                            'response_data' => json_encode($event),
-                        ]);
-
-                        // Notify the user about the failed payment (you can add this logic)
-                        Log::warning("Payment failed for user {$userPackage->user_id} on subscription {$invoice->subscription}");
-                    }
+                    $this->handleInvoicePaymentFailed($event->data->object);
                     break;
-
                 case 'customer.subscription.deleted':
-                    // Handle subscription cancellation or expiration
-                    $subscription = $event->data->object;
-
-                    // Find the UserPackage by Stripe subscription ID
-                    $userPackage = UserPackage::where('stripe_subscription_id', $subscription->id)->first();
-                    if ($userPackage) {
-                        // Mark the subscription as canceled
-                        $userPackage->update([
-                            'status' => 'canceled',
-                            'canceled_at' => now(),
-                        ]);
-                    }
+                    UserPackage::where('stripe_subscription_id', $event->data->object->id)
+                        ->update(['status' => 'canceled', 'canceled_at' => now()]);
                     break;
-
                 default:
-                    // Log unhandled event types
                     Log::info('Unhandled Stripe event type: ' . $event->type);
-                    break;
+            }
+        } catch (\Throwable $e) {
+            // Allow Stripe to retry: forget the idempotency marker.
+            DB::table('stripe_events')->where('event_id', $event->id)->delete();
+            Log::error('Stripe webhook processing failed: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Webhook processing failed.'], 500);
+        }
+
+        return response()->json(['success' => true, 'message' => 'Webhook handled.'], 200);
+    }
+
+    private function handleCheckoutCompleted($session): void
+    {
+        $payment = Payment::where('session_id', $session->id)->first();
+        if (!$payment) {
+            Log::warning('Stripe checkout completed for unknown session.');
+            return;
+        }
+        if ($payment->status === 'completed') {
+            return;
+        }
+
+        // Amount + payment status verification before activation (#16).
+        $paidCents = (int) ($session->amount_total ?? 0);
+        $expectedCents = (int) round(((float) $payment->amount) * 100);
+        if (($session->payment_status ?? null) !== 'paid' && $session->mode !== 'subscription') {
+            Log::warning('Stripe checkout session not paid; not activating.', ['payment_id' => $payment->id]);
+            return;
+        }
+        if ($paidCents !== $expectedCents) {
+            Log::error('Stripe checkout amount mismatch; not activating.', [
+                'payment_id' => $payment->id,
+                'expected_cents' => $expectedCents,
+                'paid_cents' => $paidCents,
+            ]);
+            $payment->update(['status' => 'failed']);
+            return;
+        }
+
+        // Double-pay / stale-link guards (deep audit): a second checkout
+        // session for an already-paid invoice, a cancelled invoice, an
+        // already-paid hiring quote, or a coupon whose usage limit was
+        // consumed by an earlier session must not silently complete.
+        // The money was taken by Stripe, so flag for refund instead of
+        // activating anything.
+        $flagReason = null;
+        if ($payment->coupon_id) {
+            $coupon = Coupon::find($payment->coupon_id);
+            if ($coupon && $coupon->usage_limit
+                && $coupon->usages()->where('payment_id', '!=', $payment->id)->count() >= $coupon->usage_limit) {
+                $flagReason = 'coupon usage limit already reached';
+            }
+        }
+        if (!$flagReason && $payment->payable_type === 'App\\Models\\Invoice') {
+            $invoice = Invoice::find($payment->payable_id);
+            if (!$invoice || !in_array($invoice->status, ['sent', 'overdue'], true)) {
+                $flagReason = 'invoice is not payable (already paid/cancelled/draft)';
+            }
+        }
+        if (!$flagReason && $payment->payable_type === 'App\\Models\\HiringRequest') {
+            $alreadyPaid = Payment::where('payable_type', 'App\\Models\\HiringRequest')
+                ->where('payable_id', $payment->payable_id)
+                ->where('status', 'completed')
+                ->where('id', '!=', $payment->id)
+                ->where('paid_at', '>=', $payment->created_at)
+                ->exists();
+            if ($alreadyPaid) {
+                $flagReason = 'hiring request already paid via another session';
+            }
+        }
+        if ($flagReason) {
+            Log::error('Stripe checkout flagged for refund: ' . $flagReason, ['payment_id' => $payment->id]);
+            $payment->update(['status' => 'needs_refund', 'paid_at' => now(),
+                'transaction_id' => $session->payment_intent ?? $payment->transaction_id]);
+            return;
+        }
+
+        DB::transaction(function () use ($payment, $session) {
+            $payment->update([
+                'status' => 'completed',
+                'paid_at' => now(),
+                'transaction_id' => $session->payment_intent ?? $payment->transaction_id,
+            ]);
+
+            $this->recordCouponUsage($payment);
+
+            if ($payment->payable_type === 'App\\Models\\Package') {
+                $months = max(1, (int) ($payment->discount_months ?? 1));
+                $userPackage = UserPackage::updateOrCreate(
+                    ['id' => $payment->user_package_id],
+                    [
+                        'user_id' => $payment->user_id,
+                        'package_id' => $payment->payable_id,
+                        'business_name' => $payment->business_name,
+                        'started_at' => now(),
+                        'ends_at' => now()->addMonths($months),
+                        'stripe_subscription_id' => $session->subscription ?? null,
+                        'stripe_customer_id' => $session->customer ?? null,
+                        'status' => 'active',
+                    ]
+                );
+                $payment->update(['user_package_id' => $userPackage->id]);
+            } elseif ($payment->payable_type === 'App\\Models\\HiringRequest') {
+                \App\Models\HiringRequest::where('id', $payment->payable_id)
+                    ->whereNotIn('status', ['completed', 'canceled', 'cancelled'])
+                    ->update(['status' => 'confirmed']);
+            } elseif ($payment->payable_type === 'App\\Models\\Invoice') {
+                Invoice::where('id', $payment->payable_id)
+                    ->whereIn('status', ['sent', 'overdue'])
+                    ->update([
+                        'status' => 'paid',
+                        'paid_at' => now(),
+                        'payment_reference' => $session->payment_intent ?? $session->id,
+                    ]);
+            }
+        });
+    }
+
+    private function handleInvoicePaymentSucceeded($invoice): void
+    {
+        if (empty($invoice->subscription)) {
+            return;
+        }
+
+        $userPackage = UserPackage::where('stripe_subscription_id', $invoice->subscription)->first();
+
+        if (!$userPackage) {
+            $subscription = \Stripe\Subscription::retrieve($invoice->subscription);
+            $packageId = $subscription->metadata->package_id ?? null;
+            $userId = $subscription->metadata->user_id ?? null;
+            $user = $userId ? User::find($userId)
+                : User::where('stripe_customer_id', $subscription->customer)->first();
+
+            if (!$user || !$packageId) {
+                Log::error('Stripe subscription invoice: user/package not found.');
+                return;
             }
 
-            // Return a 200 response to Stripe
-            return response()->json(['message' => 'Webhook handled'], 200);
+            $months = max(1, (int) ($subscription->metadata->discount_months ?? 1));
+            $userPackage = UserPackage::create([
+                'user_id' => $user->id,
+                'package_id' => $packageId,
+                'business_name' => $subscription->metadata->business_name ?? null,
+                'started_at' => now(),
+                'ends_at' => now()->addMonths($months),
+                'stripe_subscription_id' => $invoice->subscription,
+                'stripe_customer_id' => $subscription->customer,
+                'status' => 'active',
+            ]);
 
-        } catch (\Exception $e) {
-            // Log any errors
-            Log::error('Stripe webhook error: ' . $e->getMessage());
-
-            // Return a 400 response to Stripe
-            return response()->json(['error' => 'Webhook Error: ' . $e->getMessage()], 400);
-        }
-    }
-
-    private function savePaymentMethodDetails(UserPackage $userPackage, string $stripeCustomerId)
-{
-    try {
-        // Retrieve the Stripe customer
-        $stripeCustomer = \Stripe\Customer::retrieve($stripeCustomerId);
-        Log::info("Stripe Customer: " . json_encode($stripeCustomer));
-
-        // Retrieve the customer's subscriptions
-        $subscriptions = \Stripe\Subscription::all([
-            'customer' => $stripeCustomerId,
-            'limit' => 1, // Get the most recent subscription
-        ]);
-
-        if (count($subscriptions->data) > 0) {
-            $subscription = $subscriptions->data[0];
-
-            // Retrieve the latest invoice for the subscription
-            $invoice = \Stripe\Invoice::retrieve($subscription->latest_invoice);
-
-            // Retrieve the payment intent associated with the invoice
-            $paymentIntent = \Stripe\PaymentIntent::retrieve($invoice->payment_intent);
-
-            // Retrieve the payment method used for the payment intent
-            if ($paymentIntent->payment_method) {
-                $paymentMethod = \Stripe\PaymentMethod::retrieve($paymentIntent->payment_method);
-                Log::info("Payment Method from PaymentIntent: " . json_encode($paymentMethod));
-
-                // Attach the payment method to the customer (if not already attached)
-                if ($paymentMethod->customer !== $stripeCustomerId) {
-                    $paymentMethod->attach(['customer' => $stripeCustomerId]);
-                    Log::info("Payment method attached to customer: " . $stripeCustomerId);
-                }
-
-                // Save payment method details to the UserPackage
-                $this->updateUserPackageWithPaymentMethod($userPackage, $paymentMethod);
-            } else {
-                Log::warning("No payment method found for PaymentIntent: " . $paymentIntent->id);
+            // Complete the pending checkout payment + coupon usage if present.
+            $pending = Payment::where('user_id', $user->id)
+                ->where('payable_type', 'App\\Models\\Package')
+                ->where('payable_id', $packageId)
+                ->where('status', 'pending')
+                ->latest()
+                ->first();
+            if ($pending) {
+                $pending->update(['status' => 'completed', 'paid_at' => now(), 'user_package_id' => $userPackage->id]);
+                $this->recordCouponUsage($pending);
+                return; // the pending payment row already records this charge
             }
-        } else {
-            Log::warning("No subscriptions found for customer: " . $stripeCustomerId);
         }
-    } catch (\Exception $e) {
-        Log::error('Failed to save PaymentMethod details: ' . $e->getMessage());
+
+        $transactionId = $invoice->payment_intent ?? $invoice->id;
+        if (!Payment::where('transaction_id', $transactionId)->where('status', 'completed')->exists()) {
+        Payment::create([
+            'user_id' => $userPackage->user_id,
+            'gateway' => 'stripe',
+            'amount' => ($invoice->amount_paid ?? 0) / 100,
+            'currency' => strtoupper((string) ($invoice->currency ?? 'usd')),
+            'status' => 'completed',
+            'paid_at' => now(),
+            'transaction_id' => $transactionId,
+            'payable_type' => 'App\\Models\\Package',
+            'payable_id' => $userPackage->package_id,
+            'user_package_id' => $userPackage->id,
+            'business_name' => $userPackage->business_name,
+        ]);
+        }
+
+        $periodEnd = $invoice->lines->data[0]->period->end ?? null;
+        $userPackage->update([
+            // A canceled subscription must not be resurrected by a late
+            // renewal invoice event.
+            'status' => $userPackage->status === 'canceled' ? 'canceled' : 'active',
+            'next_billing_at' => $periodEnd ? Carbon::createFromTimestamp($periodEnd) : $userPackage->next_billing_at,
+            'ends_at' => $periodEnd ? Carbon::createFromTimestamp($periodEnd) : $userPackage->ends_at,
+        ]);
+    }
+
+    private function handleInvoicePaymentFailed($invoice): void
+    {
+        if (empty($invoice->subscription)) {
+            return;
+        }
+        $userPackage = UserPackage::where('stripe_subscription_id', $invoice->subscription)->first();
+        if (!$userPackage) {
+            return;
+        }
+        Payment::create([
+            'user_id' => $userPackage->user_id,
+            'gateway' => 'stripe',
+            'amount' => ($invoice->amount_due ?? 0) / 100,
+            'currency' => strtoupper((string) ($invoice->currency ?? 'usd')),
+            'status' => 'failed',
+            'transaction_id' => $invoice->payment_intent ?? $invoice->id,
+            'payable_type' => 'App\\Models\\Package',
+            'payable_id' => $userPackage->package_id,
+            'user_package_id' => $userPackage->id,
+            'business_name' => $userPackage->business_name,
+        ]);
+    }
+
+    private function recordCouponUsage(Payment $payment): void
+    {
+        if (!$payment->coupon_id) {
+            return;
+        }
+        CouponUsage::firstOrCreate(
+            ['coupon_id' => $payment->coupon_id, 'user_id' => $payment->user_id, 'payment_id' => $payment->id],
+            ['used_at' => now()]
+        );
     }
 }
-
-    /**
-     * Update UserPackage with payment method details.
-     *
-     * @param UserPackage $userPackage
-     * @param \Stripe\PaymentMethod $paymentMethod
-     */
-    private function updateUserPackageWithPaymentMethod(UserPackage $userPackage, \Stripe\PaymentMethod $paymentMethod)
-    {
-        if ($paymentMethod->type === 'card') {
-            // Save card details
-            $userPackage->update([
-                'payment_method_type' => 'card',
-                'card_brand' => $paymentMethod->card->brand,
-                'card_last_four' => $paymentMethod->card->last4,
-                'card_exp_month' => $paymentMethod->card->exp_month,
-                'card_exp_year' => $paymentMethod->card->exp_year,
-            ]);
-        } elseif ($paymentMethod->type === 'sepa_debit') {
-            // Save SEPA debit details
-            $userPackage->update([
-                'payment_method_type' => 'sepa_debit',
-                'bank_name' => $paymentMethod->sepa_debit->bank_name,
-                'iban_last_four' => $paymentMethod->sepa_debit->last4,
-            ]);
-        } elseif ($paymentMethod->type === 'us_bank_account') {
-            // Save US bank account details
-            $userPackage->update([
-                'payment_method_type' => 'us_bank_account',
-                'bank_name' => $paymentMethod->us_bank_account->bank_name,
-                'account_holder_type' => $paymentMethod->us_bank_account->account_holder_type,
-                'account_last_four' => $paymentMethod->us_bank_account->last4,
-                'routing_number' => $paymentMethod->us_bank_account->routing_number,
-            ]);
-        } else {
-            // Log unsupported payment method types
-            Log::warning("Unsupported payment method type: {$paymentMethod->type}");
-        }
-    }
-
-
-    // Create a PaymentIntent (for processing payment)
-    public function createPaymentIntent(Request $request)
-    {
-        $validator = Validator::make($request->all(), [
-            'amount' => 'required|numeric|min:1',
-            'currency' => 'required|string|max:3',
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 422);
-        }
-
-        $validatedData = $validator->validated();
-
-        try {
-            // Create PaymentIntent with Stripe
-            $paymentIntent = PaymentIntent::create([
-                'amount' => $validatedData['amount'] * 100, // Amount in cents
-                'currency' => $validatedData['currency'],
-                'payment_method_types' => ['card'],
-            ]);
-
-            // Respond with the client secret for the frontend to use
-            return response()->json(['client_secret' => $paymentIntent->client_secret]);
-
-        } catch (\Exception $e) {
-            return response()->json(['error' => 'Error creating PaymentIntent: ' . $e->getMessage()], 500);
-        }
-    }
-
-    // Confirm the payment with a PaymentIntent
-    public function confirmPaymentIntent(Request $request)
-    {
-        $validator = Validator::make($request->all(), [
-            'payment_intent_id' => 'required|string',
-            'payment_method_id' => 'required|string',
-        ]);
-
-        if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 422);
-        }
-
-        $validatedData = $validator->validated();
-
-        try {
-            // Confirm the payment with the provided payment method ID
-            $paymentIntent = PaymentIntent::retrieve($validatedData['payment_intent_id']);
-            $paymentIntent->confirm([
-                'payment_method' => $validatedData['payment_method_id'],
-            ]);
-
-            // Respond with the payment status
-            return response()->json(['status' => $paymentIntent->status]);
-
-        } catch (\Exception $e) {
-            return response()->json(['error' => 'Error confirming PaymentIntent: ' . $e->getMessage()], 500);
-        }
-    }
-}
-

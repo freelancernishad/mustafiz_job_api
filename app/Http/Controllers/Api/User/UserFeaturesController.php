@@ -11,17 +11,25 @@ use Illuminate\Support\Facades\Validator;
 class UserFeaturesController extends Controller
 {
     // --- Saved Jobs ---
-    public function savedJobs()
+    public function savedJobs(Request $request)
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         $rows = DB::table('saved_jobs')
             ->join('post_jobs', 'post_jobs.id', '=', 'saved_jobs.post_job_id')
             ->where('saved_jobs.user_id', $user->id)
             ->orderByDesc('saved_jobs.created_at')
             ->select('saved_jobs.id as saved_id', 'saved_jobs.created_at as saved_at', 'post_jobs.*')
-            ->get();
+            ->paginate(clampedPerPage($request->get('per_page'), 10));
 
-        return response()->json(['count' => $rows->count(), 'data' => $rows]);
+        // Deep-test integration: honour page/per_page portal already sends.
+        return response()->json([
+            'count' => $rows->total(),
+            'total' => $rows->total(),
+            'current_page' => $rows->currentPage(),
+            'last_page' => $rows->lastPage(),
+            'per_page' => $rows->perPage(),
+            'data' => $rows->items(),
+        ]);
     }
 
     public function toggleSavedJob(Request $request)
@@ -33,12 +41,16 @@ class UserFeaturesController extends Controller
             return response()->json(['message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
         }
 
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
+        $job = DB::table('post_jobs')->where('id', $request->post_job_id)->first();
         $existing = DB::table('saved_jobs')
             ->where('user_id', $user->id)
             ->where('post_job_id', $request->post_job_id)
             ->first();
 
+        if (!$existing && (!$job || $job->status !== 'open')) {
+            return response()->json(['success' => false, 'message' => 'Only open jobs can be saved.'], 422);
+        }
         if ($existing) {
             DB::table('saved_jobs')->where('id', $existing->id)->delete();
             return response()->json(['saved' => false, 'message' => 'Job removed from saved list.']);
@@ -57,7 +69,7 @@ class UserFeaturesController extends Controller
     // --- Job Alerts ---
     public function jobAlerts()
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         $alerts = DB::table('job_alerts')
             ->where('user_id', $user->id)
             ->orderByDesc('created_at')
@@ -78,7 +90,20 @@ class UserFeaturesController extends Controller
             return response()->json(['message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
         }
 
-        $user = Auth::user();
+        if (!$request->filled('keyword') && !$request->filled('category') && !$request->filled('location')) {
+            return response()->json(['success' => false, 'message' => 'Provide at least one alert criteria (keyword, category, or location).'], 422);
+        }
+        $user = Auth::guard('user')->user();
+        $duplicate = DB::table('job_alerts')->where('user_id', $user->id)
+            ->where('keyword', $request->keyword)->where('category', $request->category)
+            ->where('location', $request->location)->where('frequency', $request->frequency)
+            ->exists();
+        if ($duplicate) {
+            return response()->json(['success' => false, 'message' => 'You already have this job alert.'], 422);
+        }
+        if (DB::table('job_alerts')->where('user_id', $user->id)->count() >= 10) {
+            return response()->json(['success' => false, 'message' => 'You can have at most 10 job alerts.'], 422);
+        }
         $id = DB::table('job_alerts')->insertGetId([
             'user_id' => $user->id,
             'keyword' => $request->keyword,
@@ -95,7 +120,7 @@ class UserFeaturesController extends Controller
 
     public function deleteJobAlert($id)
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         $deleted = DB::table('job_alerts')->where('id', $id)->where('user_id', $user->id)->delete();
         if (!$deleted) {
             return response()->json(['message' => 'Job alert not found.'], 404);
@@ -104,36 +129,46 @@ class UserFeaturesController extends Controller
     }
 
     // --- In-App Notifications ---
-    public function notifications()
+    public function notifications(Request $request)
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         $items = DB::table('user_notifications')
             ->where('user_id', $user->id)
             ->orderByDesc('created_at')
-            ->limit(50)
-            ->get();
+            ->paginate(clampedPerPage($request->get('per_page'), 20, 50));
         $unread = DB::table('user_notifications')
             ->where('user_id', $user->id)
             ->where('is_read', false)
             ->count();
 
-        return response()->json(['unread_count' => $unread, 'data' => $items]);
+        return response()->json([
+            'unread_count' => $unread,
+            'total' => $items->total(),
+            'current_page' => $items->currentPage(),
+            'last_page' => $items->lastPage(),
+            'per_page' => $items->perPage(),
+            'data' => $items->items(),
+        ]);
     }
 
     public function markNotificationRead($id)
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
+        $exists = DB::table('user_notifications')->where('id', $id)->where('user_id', $user->id)->exists();
+        if (!$exists) {
+            return response()->json(['success' => false, 'message' => 'Notification not found.'], 404);
+        }
         DB::table('user_notifications')
             ->where('id', $id)
             ->where('user_id', $user->id)
             ->update(['is_read' => true, 'read_at' => now(), 'updated_at' => now()]);
 
-        return response()->json(['message' => 'Notification marked as read.']);
+        return response()->json(['success' => true, 'message' => 'Notification marked as read.']);
     }
 
     public function markAllNotificationsRead()
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         DB::table('user_notifications')
             ->where('user_id', $user->id)
             ->where('is_read', false)
@@ -145,7 +180,7 @@ class UserFeaturesController extends Controller
     // --- User Settings ---
     public function getSettings()
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         $settings = DB::table('user_settings')->where('user_id', $user->id)->first();
         if (!$settings) {
             return response()->json([
@@ -170,7 +205,7 @@ class UserFeaturesController extends Controller
             return response()->json(['message' => $validator->errors()->first(), 'errors' => $validator->errors()], 422);
         }
 
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         $data = array_merge($validator->validated(), ['updated_at' => now()]);
         $exists = DB::table('user_settings')->where('user_id', $user->id)->exists();
         if ($exists) {
@@ -193,23 +228,26 @@ class UserFeaturesController extends Controller
     }
 
     // --- Employer Invoices ---
-    public function employerInvoices()
+    public function employerInvoices(\Illuminate\Http\Request $request)
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
+        // Draft invoices are internal until sent (#31).
         $invoices = DB::table('invoices')
             ->where('employer_user_id', $user->id)
+            ->whereIn('status', ['sent', 'paid', 'overdue', 'cancelled'])
             ->orderByDesc('created_at')
-            ->get();
+            ->paginate(clampedPerPage($request->input('per_page'), 15));
 
-        return response()->json(['data' => $invoices]);
+        return response()->json(['success' => true, 'data' => $invoices]);
     }
 
     public function employerInvoiceShow($id)
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user();
         $invoice = DB::table('invoices')
             ->where('id', $id)
             ->where('employer_user_id', $user->id)
+            ->whereIn('status', ['sent', 'paid', 'overdue', 'cancelled'])
             ->first();
 
         if (!$invoice) {

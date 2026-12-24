@@ -3,95 +3,77 @@
 use Carbon\Carbon;
 use App\Models\Package;
 use App\Models\Payment;
-use Illuminate\Support\Facades\DB;
 
-
+/**
+ * Package revenue metrics (#34/#40).
+ *
+ * Payments store payable_type as the morph class (App\Models\Package);
+ * older rows may hold the short name 'Package', so both are counted.
+ * Aggregation is done in PHP over a bounded query so it works on both
+ * MySQL and SQLite (no MONTH()/DAYOFWEEK()).
+ */
 function getPackageRevenueData($year = null, $week = 'current')
 {
-    $year = $year ?? now()->year; // Default to current year
+    $year = (int) ($year ?? now()->year);
+
+    if ($week === 'last') {
+        $weekStart = Carbon::now()->subWeek()->startOfWeek();
+        $weekEnd = Carbon::now()->subWeek()->endOfWeek();
+    } else {
+        $weekStart = Carbon::now()->startOfWeek();
+        $weekEnd = Carbon::now()->endOfWeek();
+    }
+
+    $packages = Package::all();
+    $packageIds = $packages->pluck('id')->all();
 
     $monthlyResult = [];
     $totalRevenueByPackage = [];
     $totalRevenueByPackageYearly = [];
     $totalRevenueByPackageWeekly = [];
 
-    // Define the week range based on the provided $week parameter
-    if ($week === 'current') {
-        $weekStart = Carbon::now()->startOfWeek();
-        $weekEnd = Carbon::now()->endOfWeek();
-    } elseif ($week === 'last') {
-        $weekStart = Carbon::now()->subWeek()->startOfWeek();
-        $weekEnd = Carbon::now()->subWeek()->endOfWeek();
-    }
-
-    $packages = Package::all();
-    foreach ($packages as $package) {
-        $monthlyData = array_fill(0, 12, 0);
-
-        // Monthly Payments
-        $payments = Payment::select(
-                DB::raw('MONTH(paid_at) as month'),
-                DB::raw('SUM(amount) as total_amount')
-            )
-            ->where('payable_type', 'Package')
-            ->where('payable_id', $package->id)
+    $yearPayments = $packageIds
+        ? Payment::whereIn('payable_type', ['App\\Models\\Package', 'Package'])
+            ->whereIn('payable_id', $packageIds)
             ->completed()
+            ->whereNotNull('paid_at')
             ->whereYear('paid_at', $year)
-            ->groupBy(DB::raw('MONTH(paid_at)'))
-            ->get();
+            ->get(['payable_id', 'amount', 'paid_at'])
+        : collect();
 
-        foreach ($payments as $payment) {
-            $monthlyData[$payment->month - 1] = (int) $payment->total_amount;
-        }
-
-        $totalRevenue = array_sum($monthlyData);
-
-        $monthlyResult[] = [
-            'name' => $package->name,
-            'data' => $monthlyData,
-        ];
-
-        $totalRevenueByPackage[] = [
-            'name' => $package->name,
-            'total_revenue' => $totalRevenue,
-        ];
-
-        // Yearly Payments
-        $yearlyRevenue = Payment::where('payable_type', 'Package')
-            ->where('payable_id', $package->id)
-            ->completed()
-            ->whereYear('paid_at', $year)
-            ->sum('amount');
-
-        $totalRevenueByPackageYearly[] = [
-            'name' => $package->name,
-            'total_revenue_yearly' => (int) $yearlyRevenue,
-        ];
-
-        // Weekly Payments
-        $weeklyData = array_fill(0, 7, 0);
-        $weeklyPayments = Payment::select(
-                DB::raw('DAYOFWEEK(paid_at) as day'),
-                DB::raw('SUM(amount) as total_amount')
-            )
-            ->where('payable_type', 'Package')
-            ->where('payable_id', $package->id)
+    $weekPayments = $packageIds
+        ? Payment::whereIn('payable_type', ['App\\Models\\Package', 'Package'])
+            ->whereIn('payable_id', $packageIds)
             ->completed()
             ->whereBetween('paid_at', [$weekStart, $weekEnd])
-            ->groupBy(DB::raw('DAYOFWEEK(paid_at)'))
-            ->get();
+            ->get(['payable_id', 'amount', 'paid_at'])
+        : collect();
 
-        foreach ($weeklyPayments as $payment) {
-            $weeklyData[$payment->day - 1] = (int) $payment->total_amount;
+    foreach ($packages as $package) {
+        $monthlyData = array_fill(0, 12, 0);
+        foreach ($yearPayments->where('payable_id', $package->id) as $payment) {
+            $month = Carbon::parse($payment->paid_at)->month;
+            $monthlyData[$month - 1] += (float) $payment->amount;
         }
+        $monthlyData = array_map(fn ($v) => round($v, 2), $monthlyData);
+        $totalRevenue = array_sum($monthlyData);
 
-        $totalRevenueByPackageWeekly[] = [
-            'name' => $package->name,
-            'data' => $weeklyData,
-        ];
+        $monthlyResult[] = ['name' => $package->name, 'package_name' => $package->name, 'data' => $monthlyData];
+        $totalRevenueByPackage[] = ['name' => $package->name, 'package_name' => $package->name, 'total_revenue' => $totalRevenue];
+        $totalRevenueByPackageYearly[] = ['name' => $package->name, 'package_name' => $package->name, 'total_revenue_yearly' => $totalRevenue];
+
+        $weeklyData = array_fill(0, 7, 0);
+        foreach ($weekPayments->where('payable_id', $package->id) as $payment) {
+            // dayOfWeek: 0 = Sunday .. 6 = Saturday (matches DAYOFWEEK-1)
+            $weeklyData[Carbon::parse($payment->paid_at)->dayOfWeek] += (float) $payment->amount;
+        }
+        $weeklyData = array_map(fn ($v) => round($v, 2), $weeklyData);
+        $totalRevenueByPackageWeekly[] = ['name' => $package->name, 'package_name' => $package->name, 'data' => $weeklyData];
     }
 
-    $maxMonthlyRevenue = max(array_column($totalRevenueByPackage, 'total_revenue'));
+    $maxMonthlyRevenue = $totalRevenueByPackage
+        ? max(array_column($totalRevenueByPackage, 'total_revenue'))
+        : 0;
 
     $maxWeeklyRevenue = 0;
     foreach ($totalRevenueByPackageWeekly as $weeklyRevenue) {
@@ -108,34 +90,19 @@ function getPackageRevenueData($year = null, $week = 'current')
     ];
 }
 
-
-
-
 function getDynamicMaxValue($value)
 {
-    // If the value is less than or equal to 0, return 0
     if ($value <= 0) {
         return 0;
     }
-
-    // Determine the number of digits in the value
-    $digitCount = strlen((string)$value);
-
-    // Calculate the base scale dynamically based on the digit count
-    $baseScale = 10 ** ($digitCount - 1); // Example: For 3 digits, baseScale = 100 (10^2)
-
-    // For 1 and 2 digits, we set a minimum scaling factor of 100
+    $digitCount = strlen((string) (int) $value);
+    $baseScale = 10 ** ($digitCount - 1);
     if ($digitCount < 3) {
-        $baseScale = 100; // Minimum base scale for 1 or 2 digits
+        $baseScale = 100;
     }
-
-    // Calculate the next max value based on the scaling factor
     $maxValue = ceil($value / $baseScale) * $baseScale;
-
-    // Ensure the maxValue is at least the original value
     if ($maxValue < $value) {
         $maxValue += $baseScale;
     }
-
     return $maxValue;
 }

@@ -2,33 +2,27 @@
 
 namespace App\Http\Middleware;
 
-use App\Models\TokenBlacklist; // Import your TokenBlacklist model
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 
 class AuthenticateAdmin
 {
-    /**
-     * Handle an incoming request.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @param  \Closure  $next
-     * @return mixed
-     */
     public function handle(Request $request, Closure $next)
     {
-        // Get the Bearer token from the Authorization header
         $token = $request->bearerToken();
 
-        // Check if the token is blacklisted
-        if ($token && TokenBlacklist::where('token', $token)->exists()) {
-            return response()->json([], 401);
+        if (!$token || tokenIsBlacklisted($token) || tokenGuardClaim($token) !== 'admin') {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
         }
 
-        // Check if the user is authenticated
-        if (!Auth::guard('admin')->check()) {
-            return response()->json([], 401);
+        $user = Auth::guard('admin')->user();
+        if (!$user) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
+
+        if (tokenIssuedBeforeRevocation($token, $user)) {
+            return response()->json(['success' => false, 'message' => 'Token has been revoked. Please log in again.'], 401);
         }
 
         return $next($request);

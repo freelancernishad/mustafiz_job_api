@@ -12,13 +12,18 @@ use App\Http\Controllers\Api\Admin\JobSeeker\JobApplicationController;
 use App\Http\Controllers\Api\Admin\DashboardMetrics\DashboardController;
 use App\Http\Controllers\Api\Admin\JobSeeker\JobSeekerHiringRequestController;
 use App\Http\Controllers\Api\Admin\HiringConsultationRequestController as AdminHCR;
+use App\Http\Controllers\Api\Auth\Admin\AdminPasswordResetController;
 
 
 Route::prefix('auth/admin')->group(function () {
     Route::post('login', [AdminAuthController::class, 'login'])->middleware('throttle:10,1')->name('admin.login');
-    Route::post('register', [AdminAuthController::class, 'register']);
+    Route::post('password/email', [AdminPasswordResetController::class, 'sendResetLinkEmail'])->middleware('throttle:5,1');
+    Route::post('password/reset', [AdminPasswordResetController::class, 'reset'])->middleware('throttle:5,1');
 
-    Route::middleware(AuthenticateAdmin::class)->group(function () { // Applying admin middleware
+    Route::middleware(AuthenticateAdmin::class)->group(function () {
+        // Admin creation is authenticated-admin only (#1). The dashboard
+        // has no admin-create flow; the first admin comes from the seeder.
+        Route::post('register', [AdminAuthController::class, 'register'])->middleware('throttle:5,1');
         Route::post('logout', [AdminAuthController::class, 'logout']);
         Route::get('me', [AdminAuthController::class, 'me']);
         Route::post('/change-password', [AdminAuthController::class, 'changePassword']);
@@ -166,6 +171,22 @@ Route::prefix('admin')->group(function () {
         Route::patch('/post-jobs/{id}/status', [PostJobController::class, 'updateStatus']);
 
 
+
+    // Dashboard aliases (#76): hyphenated applied-job path, quote naming
+    // for hiring requests, and correctly-spelled transactions path.
+    Route::prefix('job-seeker/job-application')->group(function () {
+        Route::get('/list', [JobApplicationController::class, 'getJobApplications']);
+        Route::post('/{jobApplicationId}/update', [JobApplicationController::class, 'updateJobApplication']);
+        Route::put('/{jobApplicationId}', [JobApplicationController::class, 'adminUpdateJobApplication']);
+        Route::get('/{jobApplicationId}/details', [JobApplicationController::class, 'getJobApplicationDetails']);
+        Route::delete('/{jobApplicationId}', [JobApplicationController::class, 'deleteJobApplication']);
+    });
+    Route::get('request-quotes', [JobSeekerHiringRequestController::class, 'index']);
+    Route::get('request-quote/{id}', [JobSeekerHiringRequestController::class, 'show']);
+    Route::put('request-quote/{id}/update-status', [JobSeekerHiringRequestController::class, 'updateStatus']);
+    Route::post('request-quote/{id}/confirm-quote', [JobSeekerHiringRequestController::class, 'confirmQuote']);
+    Route::post('request-quote/{id}/assign-job-seekers', [JobSeekerHiringRequestController::class, 'assignJobSeekers']);
+    Route::get('transactions/transaction-history', [\App\Http\Controllers\Api\Admin\Transitions\AdminPaymentController::class, 'getAllTransactionHistory']);
 
     Route::get('/hiring-consultation-requests', [AdminHCR::class, 'index']);
     Route::put('/hiring-consultation-requests/{id}/status', [AdminHCR::class, 'updateStatus']);

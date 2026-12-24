@@ -11,7 +11,6 @@ use App\Http\Controllers\Api\Notifications\NotificationController;
 use App\Http\Controllers\Api\SystemSettings\SystemSettingController;
 use App\Http\Controllers\Api\Admin\Blogs\Articles\ArticlesController;
 use App\Http\Controllers\Api\Admin\Blogs\Category\CategoryController;
-use App\Http\Controllers\Api\Auth\Admin\AdminResetPasswordController;
 use App\Http\Controllers\Api\Admin\Transitions\AdminPaymentController;
 use App\Http\Controllers\Api\Admin\Package\CustomPackageRequestController;
 use App\Http\Controllers\Api\Admin\Package\AdminPurchasedHistoryController;
@@ -25,6 +24,12 @@ use App\Http\Controllers\Api\Admin\SupportTicket\AdminSupportTicketApiController
 Route::prefix('admin')->group(function () {
     Route::middleware(AuthenticateAdmin::class)->group(function () { // Applying admin middleware
         Route::post('/system-setting', [SystemSettingController::class, 'storeOrUpdate']);
+        // Dashboard Settings page: status + masked settings, step-up
+        // protected updates, and connection tests.
+        Route::get('/system-settings', [SystemSettingController::class, 'index']);
+        Route::put('/system-settings', [SystemSettingController::class, 'update']);
+        Route::post('/system-settings/test', [SystemSettingController::class, 'test'])
+            ->middleware('throttle:10,1');
         Route::get('/allowed-origins', [AllowedOriginController::class, 'index']);
         Route::post('/allowed-origins', [AllowedOriginController::class, 'store']);
         Route::put('/allowed-origins/{id}', [AllowedOriginController::class, 'update']);
@@ -105,10 +110,10 @@ Route::prefix('admin')->group(function () {
     Route::group(['prefix' => 'blogs/categories',], function () {
         Route::get('/', [CategoryController::class, 'index']);
         Route::post('/', [CategoryController::class, 'store']);
+        Route::get('/all/list', [CategoryController::class, 'list']);
         Route::get('/{id}', [CategoryController::class, 'show']);
         Route::put('/{id}', [CategoryController::class, 'update']);
         Route::delete('/{id}', [CategoryController::class, 'destroy']);
-        Route::get('/all/list', [CategoryController::class, 'list']);
         Route::put('/reassign-update/{id}', [CategoryController::class, 'reassignAndUpdateParent']);
     });
 
@@ -117,6 +122,7 @@ Route::prefix('admin')->group(function () {
     Route::prefix('blogs/articles')->group(function () {
         Route::get('/', [ArticlesController::class, 'index']);
         Route::post('/', [ArticlesController::class, 'store']);
+        Route::get('/by-category/with-child-articles', [ArticlesController::class, 'getArticlesByCategory']);
         Route::get('{id}', [ArticlesController::class, 'show']);
         Route::post('{id}', [ArticlesController::class, 'update']);
         Route::delete('{id}', [ArticlesController::class, 'destroy']);
@@ -124,8 +130,6 @@ Route::prefix('admin')->group(function () {
         // Add or remove categories to/from articles
         Route::post('{id}/add-category', [ArticlesController::class, 'addCategory']);
         Route::post('{id}/remove-category', [ArticlesController::class, 'removeCategory']);
-
-        Route::get('/by-category/with-child-articles', [ArticlesController::class, 'getArticlesByCategory']);
 
     });
 

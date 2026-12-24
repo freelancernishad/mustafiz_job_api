@@ -17,11 +17,18 @@ class AdminPaymentController extends Controller
     public function getAllTransactionHistory(Request $request)
     {
         // Initialize query
-        $query = Payment::query();
+        $query = Payment::query()->with('user:id,name,email');
 
         // Filter by status if provided
-        if ($request->has('status')) {
+        if ($request->filled('status') && in_array($request->input('status'), ['pending', 'completed', 'failed', 'canceled', 'cancelled', 'refunded'], true)) {
             $query->where('status', $request->input('status'));
+        }
+        if ($request->filled('search')) {
+            $term = '%' . escapeLike((string) $request->input('search')) . '%';
+            $query->where(function ($q) use ($term) {
+                $q->where('transaction_id', 'like', $term)
+                  ->orWhereHas('user', fn ($u) => $u->where('name', 'like', $term)->orWhere('email', 'like', $term));
+            });
         }
 
         // Filter by gateway if provided
@@ -30,9 +37,19 @@ class AdminPaymentController extends Controller
         }
 
         // Filter by specific payable type and ID
-        if ($request->has('payable_type') && $request->has('payable_id')) {
-            $query->where('payable_type', $request->input('payable_type'))
-                ->where('payable_id', $request->input('payable_id'));
+        if ($request->filled('payable_type')) {
+            $map = [
+                'Package' => ['App\\Models\\Package', 'Package'],
+                'Invoice' => ['App\\Models\\Invoice', 'Invoice'],
+                'HiringRequest' => ['App\\Models\\HiringRequest', 'HiringRequest'],
+            ];
+            $types = $map[$request->input('payable_type')] ?? null;
+            if ($types) {
+                $query->whereIn('payable_type', $types);
+            }
+            if ($request->filled('payable_id')) {
+                $query->where('payable_id', $request->input('payable_id'));
+            }
         }
 
         // Filter by coupon usage
@@ -62,7 +79,7 @@ class AdminPaymentController extends Controller
         }
 
         // Fetch results with pagination and order by `paid_at` descending
-        $transactions = $query->orderBy('paid_at', 'desc')->paginate($request->input('per_page', 15));
+        $transactions = $query->orderBy('paid_at', 'desc')->paginate(clampedPerPage($request->input('per_page'), 15));
 
         return response()->json($transactions);
     }

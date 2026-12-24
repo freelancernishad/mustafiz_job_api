@@ -36,7 +36,16 @@ class Coupon extends Model
     {
         $now = now();
 
-        return $this->is_active && ($this->valid_from <= $now && $this->valid_until >= $now);
+        if (!$this->is_active) {
+            return false;
+        }
+        if ($this->valid_from && $this->valid_from > $now) {
+            return false;
+        }
+        if ($this->valid_until && $this->valid_until < $now) {
+            return false;
+        }
+        return !$this->hasUsageLimit();
     }
 
     /**
@@ -44,7 +53,7 @@ class Coupon extends Model
      */
     public function hasUsageLimit()
     {
-        return $this->usage_limit && $this->usages->count() >= $this->usage_limit;
+        return $this->usage_limit && $this->usages()->count() >= $this->usage_limit;
     }
 
     /**
@@ -53,9 +62,10 @@ class Coupon extends Model
     public function getDiscountAmount($amount)
     {
         if ($this->type == 'percentage') {
-            return ($this->value / 100) * $amount;
+            $pct = max(0, min(100, (float) $this->value));
+            return ($pct / 100) * $amount;
         }
 
-        return $this->value; // Fixed discount value
+        return max(0, min((float) $this->value, (float) $amount));
     }
 }

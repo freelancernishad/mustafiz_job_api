@@ -23,7 +23,7 @@ class UserPackageController extends Controller
     public function index(Request $request)
     {
         // Get the list of all packages with features, discount rate, and discounted price
-        $packages = Package::all()->makeHidden(['discounts']);
+        $packages = Package::public()->with('discounts')->get()->makeHidden(['discounts']);
 
         // Return the list of packages with calculated discount details
         return response()->json($packages);
@@ -38,11 +38,12 @@ class UserPackageController extends Controller
     public function show($id)
     {
         // Find the package by ID
-        $package = Package::find($id)->makeHidden(['discounts']);
+        $package = Package::public()->with('discounts')->find($id);
 
         if (!$package) {
-            return response()->json(['message' => 'Package not found'], 404);
+            return response()->json(['success' => false, 'message' => 'Package not found'], 404);
         }
+        $package->makeHidden(['discounts']);
 
         // Return the package details with calculated discount rate and discounted price
         return response()->json($package);
@@ -58,33 +59,35 @@ class UserPackageController extends Controller
         $validator = Validator::make($request->all(), [
             'business_name' => 'nullable|string',
             'currency' => 'nullable|string|in:USD,EUR,GBP',
-            'payable_type' => 'required|string|in:Package',
-            'payable_id' => 'required|exists:packages,id',
+            'payable_type' => 'nullable|string|in:Package',
+            'package_id' => 'nullable|integer|exists:packages,id',
+            'coupon_code' => 'nullable|string|max:100',
+            'payable_id' => 'required_without:package_id|nullable|exists:packages,id',
             'addon_ids' => 'nullable|array',
             'addon_ids.*' => 'exists:package_addons,id',
             'coupon_id' => 'nullable|exists:coupons,id',
             'success_url' => 'nullable|url',
             'cancel_url' => 'nullable|url',
-            'discount_months' => 'nullable|integer|min:1',
+            'discount_months' => 'nullable|integer|min:1|max:36',
             'is_recurring' => 'nullable|boolean', // Flag for recurring payments
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['error' => $validator->errors()], 400);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
         // Extract validated data
-        $userId = auth()->id();
+        $userId = \Illuminate\Support\Facades\Auth::guard('user')->id();
         $currency = $request->currency ?? 'USD';
         $business_name = $request->business_name ?? '';
-        $payableType = $request->payable_type === 'Package' ? 'App\\Models\\Package' : null;
-        $payableId = $request->payable_id;
+        $payableType = 'Package';
+        $payableId = $request->payable_id ?? $request->package_id;
         $addonIds = $request->addon_ids ?? [];
         $couponId = $request->coupon_id ?? null;
-        $discountMonths = $request->discount_months ?? 0;
-        $successUrl = $request->success_url ?? 'http://localhost:8000/stripe/payment/success';
-        $cancelUrl = $request->cancel_url ?? 'http://localhost:8000/stripe/payment/cancel';
-        $isRecurring = $request->is_recurring ?? true; // Check if recurring payment is requested
+        $discountMonths = max(1, (int) ($request->discount_months ?? 1));
+        $successUrl = $request->success_url;
+        $cancelUrl = $request->cancel_url;
+        $isRecurring = $request->boolean('is_recurring', true);
 
         // Retrieve package and ensure it's valid
         $package = Package::find($payableId);
@@ -103,19 +106,15 @@ class UserPackageController extends Controller
             }
         }
 
-        // Get the discounted price based on the provided duration (discount_months)
-        $amount = $package->getDiscountedPriceAttribute($discountMonths);
-
-        if ($amount <= 0) {
-            return response()->json(['error' => 'Payment amount must be greater than zero'], 400);
+        // Amount is computed server-side inside the Stripe helper (#4/#27).
+        if ($package->calculateDiscountedPrice($discountMonths) <= 0) {
+            return response()->json(['success' => false, 'message' => 'Payment amount must be greater than zero'], 400);
         }
 
         // Call createStripeCheckoutSession to handle the payment
         try {
             $paymentResult = createStripeCheckoutSession([
                 'user_id' => $userId,
-                'amount' => $amount,
-                'currency' => $currency,
                 'business_name' => $business_name,
                 'payable_type' => $payableType,
                 'payable_id' => $payableId,
@@ -123,14 +122,15 @@ class UserPackageController extends Controller
                 'coupon_id' => $couponId,
                 'success_url' => $successUrl,
                 'cancel_url' => $cancelUrl,
-                'discountMonths' => $discountMonths,
+                'discount_months' => $discountMonths,
+                'coupon_code' => $request->coupon_code,
                 'is_recurring' => $isRecurring, // Pass the recurring flag
             ]);
 
             return $paymentResult;
 
         } catch (\Exception $e) {
-            return response()->json(['error' => 'Payment processing error: ' . $e->getMessage()], 500);
+            return response()->json(['success' => false, 'message' => 'Payment processing failed.'], 500);
         }
     }
 
@@ -149,7 +149,7 @@ class UserPackageController extends Controller
             'addons.addon' => function ($query) {  // Limit the fields loaded for the addon details
                 $query->select('id', 'addon_name', 'price');
             }
-        ])->find($id);
+        ])->where('user_id', \Illuminate\Support\Facades\Auth::guard('user')->id())->find($id);
 
         // Check if the UserPackage exists
         if (!$userPackage) {
@@ -157,7 +157,7 @@ class UserPackageController extends Controller
         }
 
         // Hide unnecessary fields from the package
-        $userPackage->package->makeHidden(['discounts', 'discounted_price']);
+        $userPackage->package?->makeHidden(['discounts', 'discounted_price']);
 
         $data = $userPackage;
        //  return response()->json($data);
@@ -176,8 +176,11 @@ class UserPackageController extends Controller
              // File name
              $filename = "Invoice-$data->id.pdf";
 
-             // Generate the PDF
-             generatePdf($htmlView, $header, $footer, $filename);
+             $pdf = generatePdf($htmlView, $header, $footer, $filename, 'A4', true);
+             return response($pdf, 200, [
+                 'Content-Type' => 'application/pdf',
+                 'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+             ]);
    }
 
 

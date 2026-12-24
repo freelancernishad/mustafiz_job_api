@@ -18,7 +18,7 @@ class DashboardController extends Controller
         // Total counts
         $totalJobSeekers = JobSeeker::count();
         $totalEmployers = Employer::count();
-        $totalJobApplications = AppliedJob::count();
+        $totalJobApplications = AppliedJob::where('job_type', '!=', 'waiting_list')->count();
         $totalWaitingRequests = AppliedJob::where('job_type', 'waiting_list')->count();
         $totalHiringRequests = HiringRequest::count();
         $parentCategoryIds = JobCategory::whereNull('parent_id')->pluck('id');
@@ -28,7 +28,7 @@ class DashboardController extends Controller
 
         // Recent activity counts (last 7 days)
         $recentJobSeekers = JobSeeker::where('created_at', '>=', Carbon::now()->subDays(7))->count();
-        $recentJobApplications = AppliedJob::where('created_at', '>=', Carbon::now()->subDays(7))->count();
+        $recentJobApplications = AppliedJob::where('job_type', '!=', 'waiting_list')->where('created_at', '>=', Carbon::now()->subDays(7))->count();
         $recentWaitingRequests = AppliedJob::where('job_type', 'waiting_list')->where('created_at', '>=', Carbon::now()->subDays(7))->count();
         $recentHiringRequests = HiringRequest::where('created_at', '>=', Carbon::now()->subDays(7))->count();
 
@@ -45,7 +45,7 @@ class DashboardController extends Controller
             'rejected' => $waitingStatusesRaw->get('rejected', 0),
         ];
 
-        $jobApplicationStatusesRaw = AppliedJob::selectRaw('status, count(*) as count')
+        $jobApplicationStatusesRaw = AppliedJob::where('job_type', '!=', 'waiting_list')->selectRaw('status, count(*) as count')
             ->groupBy('status')
             ->get()
             ->pluck('count', 'status');
@@ -110,7 +110,7 @@ class DashboardController extends Controller
             $end = $date->copy()->endOfMonth();
 
             $jobSeekerData[] = JobSeeker::whereBetween('created_at', [$start, $end])->count();
-            $jobApplicationData[] = AppliedJob::whereBetween('created_at', [$start, $end])->count();
+            $jobApplicationData[] = AppliedJob::where('job_type', '!=', 'waiting_list')->whereBetween('created_at', [$start, $end])->count();
             $HiringRequestData[] = HiringRequest::whereBetween('created_at', [$start, $end])->count();
         }
 
@@ -136,7 +136,7 @@ $topCategories = JobCategory::select([
         // Get job seekers assigned to active HiringRequests (status != 'completed')
         $assignedJobSeekerIds = \DB::table('hiring_request_job_seeker')
             ->join('hiring_requests', 'hiring_request_job_seeker.hiring_request_id', '=', 'hiring_requests.id')
-            ->where('hiring_requests.status', '!=', 'completed')
+            ->whereNotIn('hiring_requests.status', ['completed', 'canceled', 'cancelled'])
             ->where('hiring_request_job_seeker.status', 'assigned')
             ->pluck('job_seeker_id')
             ->toArray();
@@ -149,7 +149,7 @@ $topCategories = JobCategory::select([
         $availableJobSeekers = $totalJobSeekers - count(array_unique($assignedJobSeekerIds));
 
         // Active request quotes count
-        $activeHiringRequestsCount = HiringRequest::where('status', '!=', 'completed')->count();
+        $activeHiringRequestsCount = HiringRequest::whereNotIn('status', ['completed', 'canceled', 'cancelled'])->count();
 
         return response()->json([
             'monthly_trends' => [
@@ -176,17 +176,17 @@ $topCategories = JobCategory::select([
     public function getRecentActivities()
     {
         // Recent job applications
-        $recentApplications = AppliedJob::with(['jobSeeker', 'jobCategory'])
+        $recentApplications = AppliedJob::with(['jobSeeker.user', 'jobCategory'])
             ->orderBy('created_at', 'desc')
             ->limit(5)
             ->get()
             ->map(function($application) {
                 return [
                     'id' => $application->id,
-                    'job_seeker' => $application->jobSeeker->name,
-                    'category' => $application->jobCategory->name,
+                    'job_seeker' => $application->jobSeeker?->user?->name,
+                    'category' => $application->jobCategory?->name ?? $application->category,
                     'status' => $application->status,
-                    'date' => $application->created_at->format('M d, Y H:i'),
+                    'date' => $application->created_at?->format('M d, Y H:i'),
                 ];
             });
 
@@ -199,20 +199,20 @@ $topCategories = JobCategory::select([
                     'id' => $quote->id,
                     'title' => $quote->title,
                     'status' => $quote->status,
-                    'date' => $quote->created_at->format('M d, Y H:i'),
+                    'date' => $quote->created_at?->format('M d, Y H:i'),
                 ];
             });
 
         // Recent job seekers
-        $recentSeekers = JobSeeker::orderBy('created_at', 'desc')
+        $recentSeekers = JobSeeker::with('user')->orderBy('created_at', 'desc')
             ->limit(5)
             ->get()
             ->map(function($seeker) {
                 return [
                     'id' => $seeker->id,
-                    'name' => $seeker->name,
-                    'email' => $seeker->email,
-                    'date' => $seeker->created_at->format('M d, Y H:i'),
+                    'name' => $seeker->user?->name,
+                    'email' => $seeker->user?->email,
+                    'date' => $seeker->created_at?->format('M d, Y H:i'),
                 ];
             });
 

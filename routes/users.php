@@ -13,10 +13,10 @@ use App\Http\Controllers\Api\Global\HiringRequest\HiringRequestController;
 use App\Http\Controllers\Api\Admin\JobSeeker\JobSeekerHiringRequestController;
 
 Route::prefix('auth/user')->group(function () { // Prefix for job seeker routes
-    Route::post('register', [AuthUserController::class, 'register'])->name('user.register');
+    Route::post('register', [AuthUserController::class, 'register'])->middleware('throttle:5,1')->name('user.register');
     Route::post('login', [AuthUserController::class, 'login'])->middleware('throttle:10,1')->name('user.login');
-    Route::post('/verify-otp', [AuthUserController::class, 'verifyOtp']);
-    Route::post('/resend-otp', [AuthUserController::class, 'resendOtp']);
+    Route::post('/verify-otp', [AuthUserController::class, 'verifyOtp'])->middleware('throttle:10,1');
+    Route::post('/resend-otp', [AuthUserController::class, 'resendOtp'])->middleware('throttle:3,1');
 
     Route::middleware(AuthenticateUser::class)->group(function () { // Applying user authentication middleware
         Route::post('logout', [AuthUserController::class, 'logout']);
@@ -28,7 +28,7 @@ Route::prefix('auth/user')->group(function () { // Prefix for job seeker routes
 
 
 Route::post('user/password/email', [UserPasswordResetController::class, 'sendResetLinkEmail'])->middleware('throttle:5,1');
-Route::post('user/password/reset', [UserPasswordResetController::class, 'reset']);
+Route::post('user/password/reset', [UserPasswordResetController::class, 'reset'])->middleware('throttle:5,1');
 
 
 
@@ -55,6 +55,7 @@ Route::prefix('user')->group(function () {
         Route::get('/download-resume', [JobSeekerController::class, 'downloadResume']);
 
         Route::get('/reviews', [ReviewController::class, 'getMyReviews']);
+        Route::delete('/delete-account', [AuthUserController::class, 'deleteAccount'])->middleware('throttle:5,1');
 
 
 
@@ -115,3 +116,7 @@ Route::prefix('user')->group(function () {
     });
 });
 
+
+// Portal my-reviews path (#56) — same handler as GET /user/reviews.
+Route::middleware(AuthenticateUser::class)
+    ->get('jobseeker/reviews', [ReviewController::class, 'getMyReviews']);

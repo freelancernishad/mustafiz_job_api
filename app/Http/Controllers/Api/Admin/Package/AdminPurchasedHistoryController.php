@@ -28,23 +28,23 @@ class AdminPurchasedHistoryController extends Controller
         if ($searchQuery) {
             $query->where(function ($q) use ($searchQuery) {
                 $q->whereHas('user', function ($userQuery) use ($searchQuery) {
-                    $userQuery->where('name', 'like', '%' . $searchQuery . '%');
+                    $userQuery->where('name', 'like', '%' . escapeLike((string) $searchQuery) . '%');
                 })
                 ->orWhereHas('package', function ($packageQuery) use ($searchQuery) {
-                    $packageQuery->where('name', 'like', '%' . $searchQuery . '%');
+                    $packageQuery->where('name', 'like', '%' . escapeLike((string) $searchQuery) . '%');
                 })
-                ->orWhere('id', 'like', '%' . $searchQuery . '%') // Search by UserPackage ID
-                ->orWhere('started_at', 'like', '%' . $searchQuery . '%') // Search by started_at
-                ->orWhere('ends_at', 'like', '%' . $searchQuery . '%');   // Search by ends_at
+                ->orWhere('id', 'like', '%' . escapeLike((string) $searchQuery) . '%') // Search by UserPackage ID
+                ->orWhere('started_at', 'like', '%' . escapeLike((string) $searchQuery) . '%') // Search by started_at
+                ->orWhere('ends_at', 'like', '%' . escapeLike((string) $searchQuery) . '%');   // Search by ends_at
             });
         }
 
         // Execute the query and get results
-        $userPackages = $query->get();
+        $userPackages = $query->latest()->limit(clampedPerPage($request->input('per_page'), 50))->get();
 
         // Hide 'discounts' and 'discounted_price' from the package relationship
         $userPackages->each(function ($userPackage) {
-            $userPackage->package->makeHidden(['discounts', 'discounted_price']);
+            $userPackage->package?->makeHidden(['discounts', 'discounted_price']);
         });
 
         // Return the result as a JSON response
@@ -73,13 +73,10 @@ class AdminPurchasedHistoryController extends Controller
             }
         ])->find($id);
 
-        // Hide unnecessary fields from the package
-        $userPackage->package->makeHidden(['discounts', 'discounted_price', 'features']);
-
-        // Check if the UserPackage exists
         if (!$userPackage) {
-            return response()->json(['message' => 'Package history not found'], 404);
+            return response()->json(['success' => false, 'message' => 'Package history not found'], 404);
         }
+        $userPackage->package?->makeHidden(['discounts', 'discounted_price', 'features']);
 
         // Return the result as a JSON response
         return response()->json($userPackage);

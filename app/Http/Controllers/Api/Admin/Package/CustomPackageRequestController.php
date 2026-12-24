@@ -14,9 +14,9 @@ class CustomPackageRequestController extends Controller
      *
      * @return \Illuminate\Http\JsonResponse
      */
-    public function index()
+    public function index(\Illuminate\Http\Request $request)
     {
-        $requests = CustomPackageRequest::all();
+        $requests = CustomPackageRequest::latest()->paginate(clampedPerPage($request->input('per_page'), 20));
         return response()->json([
             'success' => true,
             'data' => $requests,
@@ -61,11 +61,16 @@ class CustomPackageRequestController extends Controller
             'business' => 'nullable|string|max:255',
             'phone' => 'nullable|string|max:20',
             'website' => 'nullable|url|max:255',
-            'service_description' => 'required|string',
+            'service_description' => 'required|string|max:5000',
         ]);
 
-        // Add the authenticated user's ID to the validated data
-        $validatedData['user_id'] = auth()->id();
+        $authUser = \Illuminate\Support\Facades\Auth::guard('user')->user();
+        if (!$authUser) {
+            return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+        }
+        // Request must be for the authenticated account, not someone else's email.
+        $validatedData['email'] = $authUser->email;
+        $validatedData['user_id'] = $authUser->id;
 
         // Create the request
         $packageRequest = CustomPackageRequest::create($validatedData);
@@ -91,7 +96,7 @@ class CustomPackageRequestController extends Controller
         // Validate the input
         $validatedData = $request->validate([
             'status' => 'required|in:pending,in_progress,completed,rejected',
-            'admin_notes' => 'nullable|string',
+            'admin_notes' => 'nullable|string|max:5000',
         ]);
 
         // Find the request

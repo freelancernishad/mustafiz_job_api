@@ -5,7 +5,6 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Middleware\AuthenticateUser;
 use App\Http\Controllers\Api\Coupon\CouponController;
 use App\Http\Controllers\Api\Auth\User\AuthUserController;
-use App\Http\Controllers\Api\Auth\User\VerificationController;
 use App\Http\Controllers\Api\User\Package\UserPackageController;
 use App\Http\Controllers\Api\Notifications\NotificationController;
 use App\Http\Controllers\Api\Auth\User\UserPasswordResetController;
@@ -25,12 +24,12 @@ Route::prefix('user')->group(function () {
 
 ////// auth routes
 
-        Route::get('/profile', [UserProfileController::class, 'getProfile']);
         Route::post('/profile', [UserProfileController::class, 'updateProfile']);
 
 
 
-        Route::post('package/subscribe', [UserPackageController::class, 'packagePurchase']);
+        Route::post('package/subscribe', [UserPackageController::class, 'packagePurchase'])->middleware('throttle:20,1');
+        Route::get('package/invoice/{id}', [UserPackageController::class, 'packageInvoice']);
         Route::post('/custom/package/request', [CustomPackageRequestController::class, 'store']);
 
         // Support tickets
@@ -45,10 +44,6 @@ Route::prefix('user')->group(function () {
 
 
 
-        // Get notifications for the authenticated user or admin
-        Route::get('/notifications', [NotificationController::class, 'index']);
-
-        // Mark a notification as read
         Route::post('/notifications/{id}/mark-as-read', [NotificationController::class, 'markAsRead']);
 
 
@@ -66,10 +61,9 @@ Route::prefix('social-media')->group(function () {
     Route::get('links/{id}', [UserSocialMediaLinkController::class, 'show'])->name('socialMediaLinks.show');
 });
 
-Route::prefix('coupons')->group(function () {
+Route::prefix('coupons')->middleware([AuthenticateUser::class, 'throttle:20,1'])->group(function () {
     Route::post('/apply', [CouponController::class, 'apply']);
     Route::post('/check', [CouponController::class, 'checkCoupon']);
-
 });
 
 

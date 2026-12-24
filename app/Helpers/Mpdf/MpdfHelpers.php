@@ -1,7 +1,6 @@
 <?php
 use Mpdf\Mpdf;
-use Mccarlosen\LaravelMpdf\LaravelMpdf;
- function generatePdf($html, $header = null, $footer = null, $filename = 'document.pdf',$page_format='A4')
+ function generatePdf($html, $header = null, $footer = null, $filename = 'document.pdf', $page_format = 'A4', $returnString = false)
 {
     $margin_header = 0;
     $margin_footer = 0;
@@ -14,7 +13,7 @@ use Mccarlosen\LaravelMpdf\LaravelMpdf;
 
     $mpdf = new Mpdf([
         'default_font_size' => 12,
-        'default_font' => 'bangla',
+        'default_font' => 'dejavusans',
         'mode' => 'utf-8',
         'format' => $page_format,
         'setAutoTopMargin' => 'stretch',
@@ -40,6 +39,8 @@ use Mccarlosen\LaravelMpdf\LaravelMpdf;
     $mpdf->useSubstitutions = false;
     $mpdf->simpleTables = true;
 
-    // Stream the PDF to the browser
+    if ($returnString) {
+        return $mpdf->Output($filename, 'S');
+    }
     $mpdf->Output($filename, 'I');
 }

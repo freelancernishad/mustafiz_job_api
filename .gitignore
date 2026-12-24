@@ -26,3 +26,16 @@ temp_interactive_push.bat
 config.bat
 init
 api.js
+
+# Secrets / env (keep only the example)
+.env*
+!.env.example
+*.pem
+*.key
+# Logs and compiled artifacts
+/storage/logs/*.log
+/storage/framework/views/*.php
+/storage/framework/cache/data/*
+/storage/framework/sessions/*
+/bootstrap/cache/*.php
+!/bootstrap/cache/.gitignore

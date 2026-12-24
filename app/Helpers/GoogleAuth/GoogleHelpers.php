@@ -1,163 +1,116 @@
 <?php
 
-
 use App\Models\User;
-use App\Models\JobSeeker;
 use Illuminate\Support\Str;
 use Illuminate\Http\Request;
-use Tymon\JWTAuth\Facades\JWTAuth;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Validator;
-use Tymon\JWTAuth\Exceptions\JWTException;
 
+/**
+ * Google sign-in (#13).
+ *
+ * The access token is verified with Google's tokeninfo endpoint and its
+ * audience must match our own GOOGLE_CLIENT_ID (when configured — set it
+ * in production; without it we still require a verified email but cannot
+ * bind the token to this app, which is logged). email_verified must be
+ * true. The token travels in the Authorization header, never the query
+ * string. Profile rows are created when missing.
+ */
 function handleGoogleAuth(Request $request)
 {
     $validator = Validator::make($request->all(), [
         'access_token' => 'required|string',
-        'active_profile' => 'required|string', // Validate active_profile
+        'active_profile' => 'required|in:JobSeeker,Employer',
     ]);
 
     if ($validator->fails()) {
-        return response()->json(['errors' => $validator->errors()], 422);
+        return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
     }
 
     try {
-        $response = Http::get('https://www.googleapis.com/oauth2/v3/userinfo', [
-            'access_token' => $request->access_token,
-        ]);
+        $clientId = config('services.google.client_id');
+        if (!$clientId) {
+            // Fail closed (#13): without our client id we cannot bind the
+            // Google token to this app — any app's token would be accepted.
+            Log::error('GOOGLE_CLIENT_ID is not configured; Google sign-in disabled.');
+            return response()->json(['success' => false, 'message' => 'Google sign-in is not configured.'], 503);
+        }
 
-        if ($response->failed() || !isset($response['email'])) {
-            return response()->json([
-                'success' => false,
-                'error' => 'Invalid access token.',
-            ], 400);
+        $tokenInfo = Http::withToken($request->access_token)
+            ->acceptJson()
+            ->get('https://oauth2.googleapis.com/tokeninfo');
+
+        if ($tokenInfo->failed()) {
+            return response()->json(['success' => false, 'message' => 'Invalid access token.'], 401);
+        }
+
+        $info = $tokenInfo->json();
+        $audience = $info['audience'] ?? $info['aud'] ?? $info['issued_to'] ?? null;
+        if (!$audience || !hash_equals((string) $clientId, (string) $audience)) {
+            return response()->json(['success' => false, 'message' => 'Invalid access token for this application.'], 401);
+        }
+
+        $response = Http::withToken($request->access_token)
+            ->acceptJson()
+            ->get('https://www.googleapis.com/oauth2/v3/userinfo');
+
+        if ($response->failed() || empty($response['email'])) {
+            return response()->json(['success' => false, 'message' => 'Invalid access token.'], 401);
         }
 
         $userData = $response->json();
+        $emailVerified = $userData['email_verified'] ?? $info['email_verified'] ?? false;
+        if (!($emailVerified === true || $emailVerified === 'true')) {
+            return response()->json(['success' => false, 'message' => 'Your Google email is not verified.'], 403);
+        }
+
+        $userData['email'] = strtolower(trim((string) $userData['email']));
         $user = User::where('email', $userData['email'])->first();
 
         if (!$user) {
-            $user = User::create([
+            $user = new User([
                 'name' => $userData['name'] ?? explode('@', $userData['email'])[0],
                 'email' => $userData['email'],
-                'password' => Hash::make(Str::random(16)),
-                'email_verified_at' => now(),
-                'active_profile' => $request->active_profile, // Save during registration
+                'password' => Hash::make(Str::random(32)),
+                'active_profile' => $request->active_profile,
             ]);
-        } else {
-            $user->update([
-                'email_verified_at' => now(),
-            ]);
+            $user->email_verified_at = now();
+            $user->save();
+        } elseif (!$user->email_verified_at) {
+            $user->forceFill(['email_verified_at' => now(), 'otp' => null, 'otp_expires_at' => null])->save();
         }
 
-        Auth::login($user);
-
-        try {
-            $token = JWTAuth::fromUser($user, ['guard' => 'user']);
-        } catch (JWTException $e) {
-            return response()->json(['error' => 'Could not create token'], 500);
+        // Ensure the profile row for the account's active profile exists.
+        if ($user->active_profile === 'Employer') {
+            $user->employer()->firstOrCreate(['user_id' => $user->id]);
+            $profile = $user->employer;
+        } else {
+            if (!$user->jobSeeker) {
+                $user->jobSeeker()->create(['user_id' => $user->id, 'join_date' => now()]);
+            }
+            $profile = $user->jobSeeker;
         }
 
         return response()->json([
-            'token' => $token,
+            'success' => true,
+            'message' => 'Logged in successfully.',
+            'token' => issueToken($user, ['guard' => 'user']),
             'user' => [
                 'name' => $user->name,
                 'email' => $user->email,
                 'phone_number' => $user->phone_number,
-                'email_verified' => $user->email_verified_at,
+                'email_verified' => true,
                 'active_profile' => $user->active_profile,
+                'profile' => $profile,
             ],
         ], 200);
-    } catch (\Exception $e) {
+    } catch (\Throwable $e) {
+        Log::error('Google auth failed: ' . $e->getMessage());
         return response()->json([
             'success' => false,
-            'error' => 'An error occurred during authentication.',
-            'details' => $e->getMessage(),
+            'message' => 'An error occurred during authentication.',
         ], 500);
     }
 }
-
-
-
-
- function handleGoogleAuthForJobSeeker(Request $request)
-{
-    // Validate the Google access token
-    $validator = Validator::make($request->all(), [
-        'access_token' => 'required|string',
-    ]);
-
-    if ($validator->fails()) {
-        return response()->json(['errors' => $validator->errors()], 422);
-    }
-
-    try {
-        // Fetch user data from Google API
-        $response = Http::get('https://www.googleapis.com/oauth2/v3/userinfo', [
-            'access_token' => $request->access_token,
-        ]);
-
-        if ($response->failed() || !isset($response['email'])) {
-            return response()->json([
-                'success' => false,
-                'error' => 'Invalid access token.',
-            ], 400);
-        }
-
-        $userData = $response->json();
-        $jobSeeker = JobSeeker::where('email', $userData['email'])->first();
-
-        if (!$jobSeeker) {
-            // Register a new job seeker if not found
-            $jobSeeker = JobSeeker::create([
-                'name' => $userData['name'] ?? explode('@', $userData['email'])[0],
-                'email' => $userData['email'],
-                'password' => Hash::make(Str::random(16)), // Generate a random password
-                'email_verified' => true, // Automatically mark email as verified
-                'email_verified_at' => now(), // Set the email_verified_at timestamp
-            ]);
-        } else {
-            // Update email verification status if already registered
-            $jobSeeker->update(['email_verified' => true, 'email_verified_at' => now()]);
-        }
-
-        // Authenticate the job seeker
-        Auth::login($jobSeeker);
-
-        // Custom payload data
-        $payload = [
-            'name' => $jobSeeker->name,
-            'email' => $jobSeeker->email,
-            'phone_number' => $jobSeeker->phone_number,
-            'location' => $jobSeeker->location,
-            'join_date' => $jobSeeker->join_date,
-            'post_code' => $jobSeeker->post_code,
-            'city' => $jobSeeker->city,
-            'country' => $jobSeeker->country,
-            'email_verified' => $jobSeeker->email_verified,
-        ];
-
-        try {
-            // Generate a JWT token with custom claims
-            $token = JWTAuth::fromUser($jobSeeker, ['guard' => 'job_seeker']);
-        } catch (JWTException $e) {
-            return response()->json(['error' => 'Could not create token'], 500);
-        }
-
-
-        return response()->json([
-            'token' => $token,
-            'jobSeeker' => $payload,
-        ], 200);
-
-    } catch (\Exception $e) {
-        return response()->json([
-            'success' => false,
-            'error' => 'An error occurred during authentication.',
-            'details' => $e->getMessage(),
-        ], 500);
-    }
-}
-

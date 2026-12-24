@@ -10,7 +10,7 @@ class CouponUsage extends Model
     use HasFactory;
 
     protected $fillable = [
-        'coupon_id', 'user_id', 'used_at'
+        'coupon_id', 'user_id', 'used_at', 'payment_id'
     ];
 
     /**

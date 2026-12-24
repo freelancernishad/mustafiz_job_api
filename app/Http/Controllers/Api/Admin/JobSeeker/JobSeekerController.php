@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api\Admin\JobSeeker;
 
 
+use App\Models\User;
 use App\Models\JobSeeker;
 use App\Models\HiringRequest;
 use Illuminate\Http\Request;
@@ -25,12 +26,21 @@ class JobSeekerController extends Controller
            'per_page' => 'nullable|integer|min:1', // Ensure per_page is an integer and at least 1
         ]);
 
-        $perPage = $request->input('per_page', 10);
+        $perPage = clampedPerPage($request->input('per_page'), 10);
 
         // Retrieve paginated job seekers with the latest ones first
-        $jobSeekers = JobSeeker::with(['HiringRequests' => function ($query) {
-        //    $query->where('status', 'assigned');
-        }, 'user'])->orderBy('created_at', 'desc')->paginate($perPage);
+        $query = JobSeeker::with(['HiringRequests', 'user', 'reviews'])->orderBy('created_at', 'desc');
+        if ($request->filled('search')) {
+            $term = '%' . escapeLike((string) $request->input('search')) . '%';
+            $query->where(function ($q) use ($term) {
+                $q->where('phone_number', 'like', $term)
+                  ->orWhere('location', 'like', $term)
+                  ->orWhereHas('user', function ($u) use ($term) {
+                      $u->where('name', 'like', $term)->orWhere('email', 'like', $term)->orWhere('phone_number', 'like', $term);
+                  });
+            });
+        }
+        $jobSeekers = $query->paginate($perPage);
 
         // Transform response to include assigned quote details
         $jobSeekers->setCollection(collect($jobSeekers->items())->transform(function ($jobSeeker) {
@@ -66,46 +76,50 @@ class JobSeekerController extends Controller
      */
     public function store(Request $request)
     {
-        // Validate request data
         $validator = Validator::make($request->all(), [
-            'name' => 'required|string',
-            'email' => 'required|email|unique:job_seekers,email',
-            'phone_number' => 'required|string',
-            'password' => 'required|string|min:6',
-            'location' => 'nullable|string',
+            'name' => 'required|string|max:255',
+            'email' => 'required|email|max:255|unique:users,email',
+            'phone_number' => 'nullable|string|max:30',
+            'password' => 'required|string|min:8',
+            'location' => 'nullable|string|max:255',
             'join_date' => 'nullable|date',
-            'resume' => 'nullable|file|mimes:pdf,doc,docx',
-            'profile_picture' => 'nullable|image|mimes:jpg,jpeg,png',
+            'resume' => 'nullable|file|mimes:pdf,doc,docx,jpg,jpeg,png|max:5120',
+            'profile_picture' => 'nullable|image|mimes:jpg,jpeg,png,gif,webp|max:2048',
         ]);
-
         if ($validator->fails()) {
-            return response()->json([
-                'errors' => $validator->errors()
-            ], 422);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
-        // Create the JobSeeker
-        $jobSeeker = JobSeeker::create([
-            'name' => $request->name,
-            'email' => $request->email,
-            'phone_number' => $request->phone_number,
-            'password' => bcrypt($request->password),
-            'location' => $request->location,
-            'join_date' => $request->join_date,
-        ]);
+        $jobSeeker = \Illuminate\Support\Facades\DB::transaction(function () use ($request) {
+            $user = new User([
+                'name' => $request->name,
+                'email' => $request->email,
+                'phone_number' => $request->phone_number,
+                'password' => \Illuminate\Support\Facades\Hash::make($request->password),
+                'active_profile' => 'JobSeeker',
+            ]);
+            $user->email_verified_at = now();
+            $user->save();
 
-        // Handle file uploads
+            return JobSeeker::create([
+                'user_id' => $user->id,
+                'phone_number' => $request->phone_number,
+                'location' => $request->location,
+                'join_date' => $request->join_date ?: now()->toDateString(),
+            ]);
+        });
+
         if ($request->hasFile('resume')) {
             $jobSeeker->saveResume($request->file('resume'));
         }
-
         if ($request->hasFile('profile_picture')) {
-            $jobSeeker->saveProfilePicture($request->file('profile_picture'));
+            $jobSeeker->user->saveProfilePicture($request->file('profile_picture'));
         }
 
         return response()->json([
+            'success' => true,
             'message' => 'JobSeeker created successfully.',
-            'job_seeker' => $jobSeeker
+            'job_seeker' => $jobSeeker->fresh()->load('user'),
         ], 201);
     }
 
@@ -128,16 +142,14 @@ class JobSeekerController extends Controller
         'id_no' => $jobSeeker->id_no,
         'phone_number' => $jobSeeker->phone_number,
         'email' => $jobSeeker->email,
-        'email_verified_at' => $jobSeeker->email_verified_at,
-        'otp_expires_at' => $jobSeeker->otp_expires_at,
-        'email_verified' => $jobSeeker->email_verified,
+        'email_verified' => (bool) $jobSeeker->user?->email_verified_at,
         'location' => $jobSeeker->location,
         'post_code' => $jobSeeker->post_code,
         'city' => $jobSeeker->city,
         'country' => $jobSeeker->country,
         'join_date' => $jobSeeker->join_date,
         'resume' => $jobSeeker->resume,
-        'profile_picture' => $jobSeeker->profile_picture,
+        'profile_picture' => $jobSeeker->user?->profile_picture,
         'created_at' => $jobSeeker->created_at,
         'updated_at' => $jobSeeker->updated_at,
         'average_review_rating' => $jobSeeker->average_review_rating,
@@ -164,46 +176,45 @@ class JobSeekerController extends Controller
      */
     public function update(Request $request, $id)
     {
-        $jobSeeker = JobSeeker::findOrFail($id);
+        $jobSeeker = JobSeeker::with('user')->findOrFail($id);
 
-        // Validate request data
         $validator = Validator::make($request->all(), [
-            'name' => 'required|string',
-            'email' => 'required|email|unique:job_seekers,email,' . $id,
-            'phone_number' => 'required|string',
-            'location' => 'nullable|string',
+            'name' => 'sometimes|string|max:255',
+            'email' => 'sometimes|email|max:255|unique:users,email,' . ($jobSeeker->user?->id ?? 0),
+            'phone_number' => 'nullable|string|max:30',
+            'location' => 'nullable|string|max:255',
             'join_date' => 'nullable|date',
-            'resume' => 'nullable|file|mimes:pdf,doc,docx',
-            'profile_picture' => 'nullable|image|mimes:jpg,jpeg,png',
+            'resume' => 'nullable|file|mimes:pdf,doc,docx,jpg,jpeg,png|max:5120',
+            'profile_picture' => 'nullable|image|mimes:jpg,jpeg,png,gif,webp|max:2048',
         ]);
-
         if ($validator->fails()) {
-            return response()->json([
-                'errors' => $validator->errors()
-            ], 422);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
-        // Update the JobSeeker
-        $jobSeeker->update([
-            'name' => $request->name,
-            'email' => $request->email,
-            'phone_number' => $request->phone_number,
-            'location' => $request->location,
-            'join_date' => $request->join_date,
-        ]);
+        \Illuminate\Support\Facades\DB::transaction(function () use ($request, $jobSeeker) {
+            if ($jobSeeker->user) {
+                $userData = array_filter($request->only(['name', 'email', 'phone_number']), fn ($v) => $v !== null);
+                if ($userData) {
+                    $jobSeeker->user->update($userData);
+                }
+            }
+            $profileData = array_filter($request->only(['phone_number', 'location', 'join_date']), fn ($v) => $v !== null);
+            if ($profileData) {
+                $jobSeeker->update($profileData);
+            }
+        });
 
-        // Handle file uploads
         if ($request->hasFile('resume')) {
             $jobSeeker->saveResume($request->file('resume'));
         }
-
-        if ($request->hasFile('profile_picture')) {
-            $jobSeeker->saveProfilePicture($request->file('profile_picture'));
+        if ($request->hasFile('profile_picture') && $jobSeeker->user) {
+            $jobSeeker->user->saveProfilePicture($request->file('profile_picture'));
         }
 
         return response()->json([
+            'success' => true,
             'message' => 'JobSeeker updated successfully.',
-            'job_seeker' => $jobSeeker
+            'job_seeker' => $jobSeeker->fresh()->load('user'),
         ], 200);
     }
 
@@ -217,15 +228,11 @@ class JobSeekerController extends Controller
     {
         $jobSeeker = JobSeeker::findOrFail($id);
 
-        // Delete associated user if exists
-        if ($jobSeeker->user) {
-            $jobSeeker->user->delete();
-        }
-
         $jobSeeker->delete();
 
         return response()->json([
-            'message' => 'JobSeeker and associated user deleted successfully.'
+            'success' => true,
+            'message' => 'JobSeeker profile deleted successfully.'
         ], 200);
     }
 
@@ -266,4 +273,13 @@ class JobSeekerController extends Controller
         ], 200);
     }
 
+
+    /** Admin resume download (route: GET admin/download-resume/{id}). */
+    public function downloadResume($jobSeekerId)
+    {
+        $request = request();
+        $request->merge(['job_seeker_id' => $jobSeekerId]);
+        return app(\App\Http\Controllers\Api\JobSeeker\JobSeekerController::class)
+            ->downloadResume($request);
+    }
 }

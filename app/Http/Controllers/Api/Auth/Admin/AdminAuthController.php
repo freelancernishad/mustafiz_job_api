@@ -16,7 +16,8 @@ use Tymon\JWTAuth\Exceptions\JWTException;
 class AdminAuthController extends Controller
 {
     /**
-     * Register a new admin.
+     * Create a new admin. Route is authenticated-admin only (#1) — there is
+     * no public admin registration and no token is issued for the new admin.
      *
      * @param  \Illuminate\Http\Request  $request
      * @return \Illuminate\Http\JsonResponse
@@ -30,33 +31,26 @@ class AdminAuthController extends Controller
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 400);
+            return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        $admin = Admin::create([
+        $admin = new Admin([
             'name' => $request->name,
-            'email' => $request->email,
+            'email' => strtolower(trim((string) $request->email)),
             'password' => Hash::make($request->password),
         ]);
-
-        // Define payload data
-        $payload = [
-            'email' => $admin->email,
-            'name' => $admin->name,
-            'email_verified' => $admin->hasVerifiedEmail(),
-            // Add additional fields as necessary
-        ];
-
-        try {
-            // Generate a JWT token for the newly created admin
-            $token = JWTAuth::fromUser($admin, ['guard' => 'admin']);
-        } catch (JWTException $e) {
-            return response()->json(['error' => 'Could not create token'], 500);
-        }
+        $admin->email_verified_at = now();
+        $admin->save();
 
         return response()->json([
-            'token' => $token,
-            'admin' => $payload,
+            'success' => true,
+            'message' => 'Admin created successfully.',
+            'admin' => [
+                'id' => $admin->id,
+                'email' => $admin->email,
+                'name' => $admin->name,
+                'email_verified' => true,
+            ],
         ], 201);
     }
 
@@ -77,7 +71,7 @@ class AdminAuthController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        $credentials = $request->only('email', 'password');
+        $credentials = ['email' => strtolower(trim((string) $request->email)), 'password' => $request->password];
 
         if (Auth::guard('admin')->attempt($credentials)) {
             $admin = Auth::guard('admin')->user();
@@ -92,7 +86,7 @@ class AdminAuthController extends Controller
 
             try {
                 // Generate a JWT token with custom claims
-                $token = JWTAuth::fromUser($admin, ['guard' => 'admin']);
+                $token = issueToken($admin, ['guard' => 'admin']);
             } catch (JWTException $e) {
                 return response()->json(['error' => 'Could not create token'], 500);
             }
@@ -146,7 +140,7 @@ class AdminAuthController extends Controller
         } catch (JWTException $e) {
             return response()->json([
                 'success' => false,
-                'message' => 'Error while processing token: ' . $e->getMessage()
+                'message' => 'Error while processing token.'
             ], 500);
         }
     }
@@ -184,13 +178,14 @@ class AdminAuthController extends Controller
             ], 400);
         }
 
-        // Update the password
         $admin->password = Hash::make($request->new_password);
+        $admin->tokens_valid_after = now()->addSecond();
         $admin->save();
 
         return response()->json([
             'success' => true,
-            'message' => 'Password updated successfully.'
+            'message' => 'Password updated successfully.',
+            'token' => issueToken($admin->fresh(), ['guard' => 'admin']),
         ], 200);
     }
 
@@ -211,8 +206,14 @@ class AdminAuthController extends Controller
             return response()->json(['message' => 'Token not provided.'], 400);
         }
 
+        if (tokenIsBlacklisted($token)) {
+            return response()->json(['message' => 'Token is invalid.'], 401);
+        }
         try {
             $admin = JWTAuth::setToken($token)->authenticate();
+            if ($admin && tokenIssuedBeforeRevocation($token, $admin)) {
+                return response()->json(['message' => 'Token has been revoked.'], 401);
+            }
 
             if (!$admin) {
                 return response()->json(['message' => 'Token is invalid or admin not found.'], 401);

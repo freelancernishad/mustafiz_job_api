@@ -17,7 +17,7 @@ class UserPurchasedHistoryController extends Controller
     public function getPurchasedHistory(Request $request)
     {
         // Retrieve the authenticated user
-        $user = Auth::user();
+        $user = Auth::guard('user')->user() ?? Auth::user();
 
         // Retrieve the search query
         $searchQuery = $request->input('search');
@@ -29,19 +29,22 @@ class UserPurchasedHistoryController extends Controller
 
         // Apply global search if search query is provided
         if ($searchQuery) {
-            $query->whereHas('package', function ($packageQuery) use ($searchQuery) {
-                $packageQuery->where('name', 'like', '%' . $searchQuery . '%');
-            })->orWhere('id', 'like', '%' . $searchQuery . '%') // Search by UserPackage ID
-              ->orWhere('started_at', 'like', '%' . $searchQuery . '%') // Search by started_at
-              ->orWhere('ends_at', 'like', '%' . $searchQuery . '%');   // Search by ends_at
+            $term = '%' . escapeLike((string) $searchQuery) . '%';
+            $query->where(function ($q) use ($term) {
+                $q->whereHas('package', function ($packageQuery) use ($term) {
+                    $packageQuery->where('name', 'like', $term);
+                })->orWhere('id', 'like', $term)
+                  ->orWhere('started_at', 'like', $term)
+                  ->orWhere('ends_at', 'like', $term);
+            });
         }
 
         // Execute the query and get results
-        $userPackages = $query->get();
+        $userPackages = $query->latest()->limit(clampedPerPage($request->input('per_page'), 50))->get();
 
         // Hide 'discounts' and 'discounted_price' from the package relationship
         $userPackages->each(function ($userPackage) {
-            $userPackage->package->makeHidden(['discounts', 'discounted_price']);
+            $userPackage->package?->makeHidden(['discounts', 'discounted_price']);
         });
 
         // Return the result as a JSON response
@@ -57,7 +60,7 @@ class UserPurchasedHistoryController extends Controller
     public function getSinglePurchasedHistory($id)
     {
         // Retrieve the authenticated user
-        $user = Auth::user();
+        $user = Auth::guard('user')->user() ?? Auth::user();
 
         // Retrieve the UserPackage with related data
         $userPackage = UserPackage::with([
@@ -76,7 +79,7 @@ class UserPurchasedHistoryController extends Controller
         }
 
         // Hide unnecessary fields from the package
-        $userPackage->package->makeHidden(['discounts', 'discounted_price', 'features']);
+        $userPackage->package?->makeHidden(['discounts', 'discounted_price', 'features']);
 
         // Return the result as a JSON response
         return response()->json($userPackage);

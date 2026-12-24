@@ -53,6 +53,10 @@ return [
     */
 
     'url' => env('APP_URL', 'http://localhost'),
+    'frontend_url' => env('FRONTEND_URL', 'https://job.mustafiz.org'),
+    'dashboard_url' => env('DASHBOARD_URL', 'https://job-admin.mustafiz.org'),
+    'contact_email' => env('CONTACT_EMAIL', 'info@mustafiz.org'),
+    'allowed_origins' => env('ALLOWED_ORIGINS', ''),
 
     /*
     |--------------------------------------------------------------------------

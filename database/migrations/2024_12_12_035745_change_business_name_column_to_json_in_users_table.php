@@ -16,13 +16,12 @@ class ChangeBusinessNameColumnToJsonInUsersTable extends Migration
             }
         });
 
-        // Ensure all existing values are valid JSON or set a default value
-        DB::statement('UPDATE users SET business_name = "[]" WHERE business_name IS NULL OR JSON_VALID(business_name) = 0');
-
-        Schema::table('users', function (Blueprint $table) {
-            // Modify the column to JSON type
+        // JSON_VALID / MODIFY COLUMN are MySQL-only; on SQLite the text
+        // column already stores the JSON string fine (#41).
+        if (DB::connection()->getDriverName() === 'mysql') {
+            DB::statement('UPDATE users SET business_name = "[]" WHERE business_name IS NULL OR JSON_VALID(business_name) = 0');
             DB::statement('ALTER TABLE users MODIFY COLUMN business_name JSON NULL');
-        });
+        }
     }
 
 }

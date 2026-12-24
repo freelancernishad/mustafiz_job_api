@@ -11,9 +11,11 @@ class Payment extends Model
     use HasFactory;
 
     protected $fillable = [
-        'user_id', 'gateway', 'session_id','transaction_id', 'currency', 'amount', 'fee',
+        'user_id', 'gateway', 'session_id','transaction_id', 'currency', 'amount', 'fee', 'discount_months',
         'status', 'response_data', 'payment_method', 'payer_email', 'paid_at','coupon_id','payable_type','payable_id','user_package_id', 'business_name'
     ];
+
+    protected $hidden = ['response_data'];
 
     protected $casts = [
         'response_data' => 'array', // Cast JSON data to an array

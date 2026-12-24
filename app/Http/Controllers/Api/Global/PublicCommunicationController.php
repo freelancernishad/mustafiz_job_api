@@ -59,7 +59,7 @@ class PublicCommunicationController extends Controller
                 ],
                 details: $details
             ));
-            Mail::to('info@mustafiz.org')->send(new MustafizNotificationMail(
+            Mail::to(config('app.contact_email'))->send(new MustafizNotificationMail(
                 subject: 'New contact message from ' . $data['name'],
                 heading: 'New contact inquiry',
                 greetingName: 'Admin Team',
@@ -108,14 +108,14 @@ class PublicCommunicationController extends Controller
         if ($existing) {
             DB::table('newsletter_subscribers')->where('id', $existing->id)->update([
                 'status' => 'subscribed',
-                'unsubscribe_token' => $token,
+                'unsubscribe_token' => hash('sha256', $token),
                 'updated_at' => now(),
             ]);
         } else {
             DB::table('newsletter_subscribers')->insert([
                 'email' => $email,
                 'status' => 'subscribed',
-                'unsubscribe_token' => $token,
+                'unsubscribe_token' => hash('sha256', $token),
                 'created_at' => now(),
                 'updated_at' => now(),
             ]);
@@ -153,7 +153,8 @@ class PublicCommunicationController extends Controller
             return response()->json(['status' => false, 'message' => 'Invalid unsubscribe token.'], 400);
         }
 
-        $row = DB::table('newsletter_subscribers')->where('unsubscribe_token', $token)->first();
+        $row = DB::table('newsletter_subscribers')->where('unsubscribe_token', hash('sha256', $token))->first()
+            ?? DB::table('newsletter_subscribers')->where('unsubscribe_token', $token)->first();
         if (!$row) {
             return response()->json(['status' => false, 'message' => 'Subscription not found or already removed.'], 404);
         }

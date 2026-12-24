@@ -13,7 +13,7 @@ class HiringConsultationRequestController extends Controller
         $query = HiringConsultationRequest::query();
 
         // Apply filters
-        if ($request->filled('status')) {
+        if ($request->filled('status') && in_array($request->status, ['pending', 'approved', 'rejected'], true)) {
             $query->where('status', $request->status);
         }
 
@@ -22,7 +22,7 @@ class HiringConsultationRequestController extends Controller
         }
 
         if ($request->filled('company_name')) {
-            $query->where('company_name', 'like', '%' . $request->company_name . '%');
+            $query->where('company_name', 'like', '%' . escapeLike((string) $request->company_name) . '%');
         }
 
         if ($request->filled('hiring_urgency')) {
@@ -30,11 +30,11 @@ class HiringConsultationRequestController extends Controller
         }
 
         if ($request->filled('email')) {
-            $query->where('email', 'like', '%' . $request->email . '%');
+            $query->where('email', 'like', '%' . escapeLike((string) $request->email) . '%');
         }
 
         if ($request->filled('phone_number')) {
-            $query->where('phone_number', 'like', '%' . $request->phone_number . '%');
+            $query->where('phone_number', 'like', '%' . escapeLike((string) $request->phone_number) . '%');
         }
 
         if ($request->filled('preferred_consultation_date')) {
@@ -49,7 +49,7 @@ class HiringConsultationRequestController extends Controller
         }
 
         // Pagination
-        $perPage = $request->get('per_page', 10);
+        $perPage = clampedPerPage($request->get('per_page'), 10);
         $data = $query->latest()->paginate($perPage);
 
         return response()->json($data);

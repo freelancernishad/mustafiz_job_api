@@ -67,6 +67,14 @@ class Admin extends Authenticatable implements JWTSubject
             'name' => $this->name,
             'email' => $this->email,
             'email_verified' => !is_null($this->email_verified_at),
+            'guard' => 'admin',
+            // Revocation marker: tokens minted after a password
+            // change/reset carry the revocation timestamp (see
+            // tokenIssuedBeforeRevocation). Tymon's fromUser() ignores
+            // extra claims, so this must live here.
+            'tva' => $this->tokens_valid_after
+                ? (string) \Carbon\Carbon::parse($this->tokens_valid_after)->timestamp
+                : '0',
         ];
     }
 }

@@ -52,7 +52,9 @@ class AdminPackageController extends Controller
             'description' => 'required|string',
             'price' => 'required|numeric|min:0',
             'duration_days' => 'nullable|integer|min:1',
-            'features' => 'required|array',
+            'features' => 'required|array|max:100',
+            'type' => 'nullable|in:public,private',
+            'index_no' => 'nullable|integer|min:0',
             'discounts' => 'nullable|array',
             'discounts.*.duration_months' => 'required_with:discounts|integer|min:1',
             'discounts.*.discount_rate' => 'required_with:discounts|numeric|min:0|max:100',
@@ -64,14 +66,18 @@ class AdminPackageController extends Controller
         }
 
         // Create the package
-        $data = $request->only(['name', 'description', 'price', 'duration_days', 'features']);
-        $data['duration_days'] = 0;
+        $data = $request->only(['name', 'description', 'price', 'duration_days', 'features', 'type', 'index_no']);
+        $data['duration_days'] = $data['duration_days'] ?? 30;
+        $data['type'] = $data['type'] ?? 'public';
         $package = Package::create($data);
 
         // Handle discounts
         if ($request->has('discounts')) {
             foreach ($request->discounts as $discount) {
-                $package->discounts()->create($discount);
+                $package->discounts()->create([
+                    'duration_months' => $discount['duration_months'],
+                    'discount_rate' => $discount['discount_rate'],
+                ]);
             }
         }
 
@@ -98,7 +104,9 @@ class AdminPackageController extends Controller
             'description' => 'nullable|string',
             'price' => 'nullable|numeric|min:0',
             'duration_days' => 'nullable|integer|min:1',
-            'features' => 'nullable|array',
+            'features' => 'nullable|array|max:100',
+            'type' => 'nullable|in:public,private',
+            'index_no' => 'nullable|integer|min:0',
             'discounts' => 'nullable|array',
             'discounts.*.id' => 'nullable|integer|exists:package_discounts,id',
             'discounts.*.duration_months' => 'required_with:discounts|integer|min:1',
@@ -111,21 +119,23 @@ class AdminPackageController extends Controller
         }
 
         // Update package
-        $data = $request->only(['name', 'description', 'price', 'duration_days', 'features']);
+        $data = $request->only(['name', 'description', 'price', 'duration_days', 'features', 'type', 'index_no']);
         $package->update(array_filter($data, fn ($value) => !is_null($value)));
 
         // Update discounts
         if ($request->has('discounts')) {
             foreach ($request->discounts as $discount) {
+                $discountData = [
+                    'duration_months' => $discount['duration_months'],
+                    'discount_rate' => $discount['discount_rate'],
+                ];
                 if (isset($discount['id'])) {
-                    // Update existing discount
-                    $existingDiscount = PackageDiscount::find($discount['id']);
+                    $existingDiscount = $package->discounts()->find($discount['id']);
                     if ($existingDiscount) {
-                        $existingDiscount->update($discount);
+                        $existingDiscount->update($discountData);
                     }
                 } else {
-                    // Create new discount
-                    $package->discounts()->create($discount);
+                    $package->discounts()->create($discountData);
                 }
             }
         }
@@ -147,7 +157,11 @@ class AdminPackageController extends Controller
             return response()->json(['message' => 'Package not found'], 404);
         }
 
-        // Delete the package and its discounts
+        if (\App\Models\UserPackage::where('package_id', $package->id)->exists()
+            || \App\Models\Payment::where('payable_type', 'App\\Models\\Package')->where('payable_id', $package->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'Package has purchases/payments and cannot be deleted. Mark it private instead.'], 422);
+        }
+        $package->discounts()->delete();
         $package->delete();
 
         return response()->json(['message' => 'Package deleted successfully']);

@@ -17,16 +17,16 @@ class UserController extends Controller
 
         // Apply search filter
         if ($request->has('search')) {
-            $search = $request->input('search');
+            $search = '%' . escapeLike((string) $request->input('search')) . '%';
             $query->where(function ($q) use ($search) {
-                $q->where('name', 'LIKE', "%{$search}%")
-                  ->orWhere('id', 'LIKE', "%{$search}%")
-                  ->orWhere('email', 'LIKE', "%{$search}%");
+                $q->where('name', 'LIKE', $search)
+                  ->orWhere('id', 'LIKE', $search)
+                  ->orWhere('email', 'LIKE', $search);
             });
         }
 
         // Set dynamic pagination
-        $perPage = $request->input('per_page', 10); // Default to 10 if not specified
+        $perPage = clampedPerPage($request->input('per_page'), 10);
         $users = $query->paginate($perPage);
 
         return response()->json($users);
@@ -43,6 +43,8 @@ class UserController extends Controller
             'name' => 'required|string|max:255',
             'email' => 'required|string|email|max:255|unique:users',
             'password' => 'required|string|min:8',
+            'phone_number' => 'nullable|string|max:30',
+            'active_profile' => 'nullable|in:JobSeeker,Employer',
         ];
         $validationResponse = validateRequest($request->all(), $rules);
         if ($validationResponse) {
@@ -52,11 +54,20 @@ class UserController extends Controller
 
 
         // Create the user
-        $user = User::create([
+        $user = new User([
             'name' => $request->name,
             'email' => $request->email,
+            'phone_number' => $request->phone_number,
+            'active_profile' => $request->active_profile ?? 'JobSeeker',
             'password' => Hash::make($request->password),
         ]);
+        $user->email_verified_at = now();
+        $user->save();
+        if ($user->active_profile === 'Employer') {
+            $user->employer()->firstOrCreate(['user_id' => $user->id], ['company_name' => $user->name]);
+        } else {
+            $user->jobSeeker()->firstOrCreate(['user_id' => $user->id], ['join_date' => now()->toDateString()]);
+        }
 
         return response()->json($user, 201);
     }
@@ -85,14 +96,13 @@ class UserController extends Controller
 
 
         // Prepare the data array for update
-        $data = [
-            'name' => $request->name ?? $user->name, // Keep current value if not updating
-            'email' => $request->email ?? $user->email,
-            'password' => isset($request->password) ? Hash::make($request->password) : $user->password,
-        ];
-
-        // Update the user with the new data
-        $user->update($data);
+        $data = array_filter($request->only(['name', 'email']), fn ($v) => $v !== null);
+        if ($request->filled('password')) {
+            $data['password'] = Hash::make($request->password);
+            $user->tokens_valid_after = now()->addSecond();
+        }
+        $user->fill($data);
+        $user->save();
 
         return response()->json($user);
     }
@@ -100,6 +110,10 @@ class UserController extends Controller
     // Delete a user
     public function destroy(User $user)
     {
+        if (\App\Models\Payment::where('user_id', $user->id)->exists()
+            || \App\Models\UserPackage::where('user_id', $user->id)->exists()) {
+            return response()->json(['success' => false, 'message' => 'User has payments/packages and cannot be deleted.'], 422);
+        }
         $user->delete();
 
         return response()->json(['message' => 'User deleted successfully']);

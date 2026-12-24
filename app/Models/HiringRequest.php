@@ -63,7 +63,7 @@ class HiringRequest extends Model
         'mix_yearly_salary' => 'decimal:2',
     ];
 
-    protected $appends = ['rating', 'review_comment'];
+    protected $appends = ['rating', 'review_comment', 'max_yearly_salary'];
 
     // Relationships
     public function user()
@@ -106,6 +106,11 @@ class HiringRequest extends Model
     }
 
     // Accessors
+    public function getMaxYearlySalaryAttribute()
+    {
+        return $this->mix_yearly_salary;
+    }
+
     public function getRatingAttribute()
     {
         return $this->review ? $this->review->rating : null;
@@ -132,7 +137,6 @@ class HiringRequest extends Model
             ? json_decode($this->selected_categories, true)
             : ($this->selected_categories ?? []);
 
-        Log::info('Selected Categories:', $selectedCategories);
 
         // Extract just the category names
         $categoryNames = collect($selectedCategories)
@@ -142,7 +146,6 @@ class HiringRequest extends Model
             ->values()
             ->toArray();
 
-        Log::info('Requested Category Names:', $categoryNames);
 
         // Get IDs of job seekers already assigned to any non-completed hiring requests
         $assignedJobSeekerIds = DB::table('hiring_request_job_seeker')
@@ -154,7 +157,6 @@ class HiringRequest extends Model
             ->toArray();
 
 
-        Log::info('Assigned Job Seeker IDs:', $assignedJobSeekerIds);
 
         // Return related job seekers that match category and are not already assigned
         return JobSeeker::whereNotIn('id', $assignedJobSeekerIds)

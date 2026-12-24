@@ -39,6 +39,8 @@ class UserPackage extends Model
      *
      * @var array
      */
+    protected $hidden = ['routing_number', 'stripe_customer_id'];
+
     protected $casts = [
         'started_at' => 'datetime',
         'ends_at' => 'datetime',
@@ -66,15 +68,6 @@ class UserPackage extends Model
         return $this->belongsTo(Package::class);
     }
 
-    /**
-     * Relationship: A UserPackage has many UserPackageDocuments.
-     *
-     * @return HasMany
-     */
-    public function documents(): HasMany
-    {
-        return $this->hasMany(UserPackageDocument::class, 'userpackage_id');
-    }
 
     /**
      * Relationship: A UserPackage has many UserPackageAddons.

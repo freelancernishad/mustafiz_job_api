@@ -54,16 +54,25 @@ class JobApplicationController extends Controller
         if ($request->has('search') && $request->search != '') {
             $searchTerm = $request->search;
             $query->where(function ($query) use ($searchTerm) {
-                $query->where('name', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('phone', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('email', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('country', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('city', 'like', '%' . $searchTerm . '%')
-                    ->orWhere('address', 'like', '%' . $searchTerm . '%');
+                $query->where('name', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('phone', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('email', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('country', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('city', 'like', '%' . escapeLike((string) $searchTerm) . '%')
+                    ->orWhere('address', 'like', '%' . escapeLike((string) $searchTerm) . '%');
             });
         }
 
-        $perPage = $request->get('per_page', 10);
+        // Deep-test integration: job_type/status filters so the applied-job
+        // list can exclude waiting-list entries (allowlisted values only).
+        if (in_array($request->input('job_type'), ['waiting_list', 'hiring_request_apply', 'regular_job_apply'], true)) {
+            $query->where('job_type', $request->input('job_type'));
+        }
+        if (in_array($request->input('status'), ['pending', 'approved', 'rejected'], true)) {
+            $query->where('status', $request->input('status'));
+        }
+
+        $perPage = clampedPerPage($request->get('per_page'), 10);
         $jobApplications = $query->latest()->paginate($perPage);
 
         return response()->json($jobApplications, 200);
@@ -153,7 +162,7 @@ class JobApplicationController extends Controller
             $recipientEmail = $appliedJob->email ?: $appliedJob->jobSeeker?->user?->email;
             $recipientName = $appliedJob->name ?: $appliedJob->jobSeeker?->user?->name ?: 'there';
             if ($recipientEmail && in_array($request->status, ['approved', 'rejected'], true)) {
-                $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+                $frontendUrl = rtrim(config('app.frontend_url'), '/');
                 $jobTitle = $appliedJob->postJob?->title ?: ($appliedJob->category ?: 'Job Application');
                 $isApproved = $request->status === 'approved';
                 \Illuminate\Support\Facades\Mail::to($recipientEmail)->send(new \App\Mail\MustafizNotificationMail(

@@ -150,7 +150,7 @@ return [
         ],
         'admins' => [
             'provider' => 'admins',
-            'table' => 'password_reset_tokens', // Ensure this matches your table name
+            'table' => 'admin_password_reset_tokens',
             'expire' => 60, // Link expires in 60 minutes
             'throttle' => 60, // Prevents multiple reset requests within 60 minutes
         ],

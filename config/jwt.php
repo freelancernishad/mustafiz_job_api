@@ -101,7 +101,7 @@ return [
     |
     */
 
-    'ttl' => env('JWT_TTL', 43200) !== null ? (int) env('JWT_TTL', 43200) : null,
+    'ttl' => env('JWT_TTL', 60) !== null ? (int) env('JWT_TTL', 60) : null,
 
     /*
     |--------------------------------------------------------------------------
@@ -120,7 +120,7 @@ return [
     |
     */
 
-    'refresh_ttl' => env('JWT_REFRESH_TTL', 525600) !== null ? (int) env('JWT_REFRESH_TTL', 525600) : null,
+    'refresh_ttl' => env('JWT_REFRESH_TTL', 20160) !== null ? (int) env('JWT_REFRESH_TTL', 20160) : null,
 
     /*
     |--------------------------------------------------------------------------
@@ -207,7 +207,10 @@ return [
     |
     */
 
-    'leeway' => env('JWT_LEEWAY', 0),
+    // 5s clock-skew leeway: a fresh token issued right after a password
+    // change carries iat = revocation point (up to 1s ahead) and must not
+    // be rejected as not-yet-valid.
+    'leeway' => env('JWT_LEEWAY', 5),
 
     /*
     |--------------------------------------------------------------------------

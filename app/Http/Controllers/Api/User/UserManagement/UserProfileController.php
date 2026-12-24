@@ -17,11 +17,7 @@ class UserProfileController extends Controller
 
         public function EmployerOverview(Request $request)
         {
-            if (Auth::guard('api')->check()) {
-                $user = Auth::guard('api')->user();
-            } else {
-                $user = $request->user();
-            }
+            $user = Auth::guard('user')->user();
 
             $hiringSummary = $user->hiringRequests()
                 ->selectRaw("status, COUNT(*) as count")
@@ -47,7 +43,7 @@ class UserProfileController extends Controller
      */
     public function getProfile()
     {
-        $user = Auth::user();
+        $user = Auth::guard('user')->user() ?? Auth::user();
 
         // Load related profile based on active_profile
         $profile = null;
@@ -87,7 +83,12 @@ class UserProfileController extends Controller
      */
     public function updateProfile(Request $request)
     {
-        $user = Auth::user(); // Get authenticated user
+        return \Illuminate\Support\Facades\DB::transaction(fn () => $this->updateProfileInner($request));
+    }
+
+    protected function updateProfileInner(Request $request)
+    {
+        $user = Auth::guard('user')->user() ?? Auth::user(); // Get authenticated user
 
         // Sync post_code alias into zip_code so either field persists consistently
         if (!$request->filled('zip_code') && $request->filled('post_code')) {
@@ -98,7 +99,7 @@ class UserProfileController extends Controller
         $basicValidator = Validator::make($request->all(), [
             'name' => 'nullable|string|max:255',
             'phone_number' => 'nullable|string|max:30',
-            'profile_picture' => 'nullable|image|max:2048',
+            'profile_picture' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
 
             // Address fields
             'country' => 'nullable|string|max:100',
@@ -115,7 +116,7 @@ class UserProfileController extends Controller
         }
 
         // Update user fields if present
-        $user->fill($request->only([
+        $user->fill($this->presentFields($request, [
             'name',
             'phone_number',
             'country',
@@ -133,7 +134,7 @@ class UserProfileController extends Controller
                 $user->profile_picture = $filePath;
             } catch (\Exception $e) {
                 return response()->json([
-                    'message' => 'Failed to upload profile picture: ' . $e->getMessage(),
+                    'message' => 'Failed to upload profile picture.',
                 ], 500);
             }
         }
@@ -197,16 +198,19 @@ class UserProfileController extends Controller
                 // 'post_code' => 'nullable|string|max:20',
                 // 'city' => 'nullable|string|max:255',
                 // 'country' => 'nullable|string|max:255',
-                'description' => 'nullable|string',
+                'description' => 'nullable|string|max:5000',
                 'resume' => 'nullable|file|mimes:pdf,doc,docx|max:2048',
-                'profile_picture' => 'nullable|image|max:2048',
+                'profile_picture' => 'nullable|image|mimes:jpeg,png,jpg,gif,webp|max:2048',
 
-                // New JSON/array fields
-                'language' => 'nullable|array',
-                'skills' => 'nullable|array',
-                'certificate' => 'nullable|array',
-                'education' => 'nullable|array',
-                'employment_history' => 'nullable|array',
+                // New JSON/array fields (bounded: unbounded arrays were a
+                // storage/DoS vector)
+                'language' => 'nullable|array|max:50',
+                'language.*' => 'string|max:100',
+                'skills' => 'nullable|array|max:100',
+                'skills.*' => 'string|max:100',
+                'certificate' => 'nullable|array|max:50',
+                'education' => 'nullable|array|max:50',
+                'employment_history' => 'nullable|array|max:50',
 
                 // 👇 Add validation for on_call_status
                 'on_call_status' => 'nullable|in:Stand by,On-call',
@@ -215,10 +219,10 @@ class UserProfileController extends Controller
             ]);
 
             if ($validator->fails()) {
-                return response()->json($validator->errors(), 422);
+                throw \Illuminate\Validation\ValidationException::withMessages($validator->errors()->toArray());
             }
 
-            $profile->fill($request->only([
+            $profile->fill($this->presentFields($request, [
                 'id_no',
                 'phone_number',
                 'location',
@@ -242,8 +246,7 @@ class UserProfileController extends Controller
             $profile->country = $user->country;
 
             if ($request->hasFile('resume')) {
-                $resumePath = $request->file('resume')->store('resumes', 'public');
-                $profile->resume = $resumePath;
+                $profile->resume = uploadFileToS3($request->file('resume'), 'resumes/' . $profile->id);
             }
 
 
@@ -286,30 +289,29 @@ class UserProfileController extends Controller
 
             $validator = Validator::make($request->all(), [
                 'name' => 'nullable|string|max:255',
-                'profile_picture' => 'nullable|string',
+                'profile_picture' => 'nullable',
                 'company_name' => 'nullable|string|max:255',
                 'company_type' => 'nullable|string|max:100',
                 'industry' => 'nullable|string|max:255',
-                'website' => 'nullable|string|max:255',
+                'website' => 'nullable|url|max:255',
                 'company_size' => 'nullable|string|max:50',
                 'business_location' => 'nullable|string|max:255',
                 'years_in_operation' => 'nullable|string|max:100',
-                'company_description' => 'nullable|string',
-                'social_links' => 'nullable|array',
+                'company_description' => 'nullable|string|max:5000',
+                'social_links' => 'nullable|array|max:20',
+                'social_links.*' => 'nullable|url|max:2048',
                 'designation' => 'nullable|string|max:255',
-                'bio' => 'nullable|string',
+                'bio' => 'nullable|string|max:5000',
                 'preferred_contact_time' => 'nullable|string|max:100',
                 'preferred_contact_via' => 'nullable|string|max:50',
                 'hired_before' => 'nullable|boolean',
             ]);
 
             if ($validator->fails()) {
-                return response()->json($validator->errors(), 422);
+                throw \Illuminate\Validation\ValidationException::withMessages($validator->errors()->toArray());
             }
 
-            $profile->fill($request->only([
-                'name',
-                'profile_picture',
+            $profile->fill($this->presentFields($request, [
                 'company_name',
                 'company_type',
                 'industry',
@@ -357,10 +359,10 @@ class UserProfileController extends Controller
      */
     public function updateProfilePicture(Request $request)
     {
-        if (Auth::guard('api')->check()) {
-            $user = Auth::guard('api')->user();
-        } elseif (Auth::guard('admin')->check() && $request->has('user_id')) {
+        if (isAdminRequest($request) && $request->has('user_id')) {
             $user = User::findOrFail($request->user_id);
+        } elseif (isUserRequest($request)) {
+            $user = Auth::guard('user')->user();
         } else {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
@@ -402,7 +404,7 @@ class UserProfileController extends Controller
             ], 422);
         }
 
-        $user = Auth::user();
+        $user = Auth::guard('user')->user() ?? Auth::user();
 
         if (!$user || !$user->jobSeeker) {
             return response()->json([
@@ -437,4 +439,20 @@ class UserProfileController extends Controller
 
 
 
+
+    /**
+     * Only fields actually present in the request, skipping explicit nulls
+     * (partial updates must not wipe data, #35). Empty arrays are kept so
+     * array fields can be cleared (#67).
+     */
+    protected function presentFields(Request $request, array $fields): array
+    {
+        $data = [];
+        foreach ($fields as $field) {
+            if ($request->exists($field) && $request->input($field) !== null) {
+                $data[$field] = $request->input($field);
+            }
+        }
+        return $data;
+    }
 }

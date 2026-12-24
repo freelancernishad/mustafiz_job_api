@@ -34,7 +34,7 @@ class PostJob extends Model
 
     public function getTotalApplicantAttribute()
     {
-        return $this->jobApplicaions()->count();
+        return $this->job_applications_count ?? $this->jobApplications()->count();
     }
 
 

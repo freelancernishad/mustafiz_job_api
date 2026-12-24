@@ -26,10 +26,6 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
         'active_profile',
         'profile_picture',
         'password',
-        'email_verified_at',
-        'email_verification_hash',
-        'otp',
-        'otp_expires_at',
 
 
 
@@ -68,6 +64,7 @@ class User extends Authenticatable implements JWTSubject, MustVerifyEmail
         'otp',
         'otp_expires_at',
         'stripe_customer_id',
+        'tokens_valid_after',
         'business_name'
     ];
 
@@ -121,7 +118,7 @@ public function getProfileCompletionAttribute(): int
         }
 
         foreach ($employerFields as $field) {
-            if (!empty($this->employer->{$field})) {
+            if (!empty($this->employer?->{$field})) {
                 $filled++;
             }
         }
@@ -144,7 +141,7 @@ public function getProfileCompletionAttribute(): int
         }
 
         foreach ($jobSeekerFields as $field) {
-            if (!empty($this->jobSeeker->{$field})) {
+            if (!empty($this->jobSeeker?->{$field})) {
                 $filled++;
             }
         }
@@ -206,6 +203,14 @@ public function getProfileCompletionAttribute(): int
             'email' => $this->email,
             'email_verified' => !is_null($this->email_verified_at),
             'active_profile' => $this->active_profile,
+            'guard' => 'user',
+            // Revocation marker: tokens minted after a password
+            // change/reset carry the revocation timestamp (see
+            // tokenIssuedBeforeRevocation). Tymon's fromUser() ignores
+            // extra claims, so this must live here.
+            'tva' => $this->tokens_valid_after
+                ? (string) \Carbon\Carbon::parse($this->tokens_valid_after)->timestamp
+                : '0',
         ];
     }
 

@@ -3,223 +3,248 @@
 use Stripe\Stripe;
 use App\Models\User;
 use App\Models\Coupon;
+use App\Models\Invoice;
 use App\Models\Package;
 use App\Models\Payment;
 use App\Models\PackageAddon;
-use Stripe\Checkout\Session;
 use App\Models\UserPackageAddon;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Log;
 
+/**
+ * Validate a client-supplied return URL: only our own frontend/dashboard
+ * origins (config/cors.php) are honoured, anything else falls back to the
+ * default portal path (open-redirect / phishing guard, #4).
+ */
+function safeReturnUrl(?string $url, string $defaultPath): string
+{
+    $default = frontendUrl() . $defaultPath;
+    if (!$url) {
+        return $default;
+    }
+    $parts = parse_url($url);
+    if (!$parts || empty($parts['scheme']) || empty($parts['host'])) {
+        return $default;
+    }
+    $origin = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+    if (!in_array($origin, config('cors.allowed_origins', []), true)) {
+        return $default;
+    }
+    return $url;
+}
+
+/**
+ * Create a Stripe Checkout session. The amount is ALWAYS computed here
+ * from the server-side package/invoice record (#4/#58) — any client-sent
+ * amount/currency is ignored by callers and never reaches this helper.
+ *
+ * $data keys: user_id, payable_type ('Package'|'Invoice'|FQCN), payable_id,
+ * discount_months, addon_ids, coupon_id, coupon_code, is_recurring,
+ * business_name, success_url, cancel_url (origin-checked).
+ */
 function createStripeCheckoutSession(array $data): JsonResponse
 {
-    // Default values for optional parameters
-    $discountMonths = $data['discountMonths'] ?? 0;
-    $amount = $data['amount'] ?? 100;
-    $currency = $data['currency'] ?? 'USD';
     $userId = $data['user_id'] ?? null;
-    $couponId = $data['coupon_id'] ?? null;
-    $payableType = $data['payable_type'] ?? null;
+    $user = $userId ? User::find($userId) : null;
+    if (!$user) {
+        return response()->json(['success' => false, 'message' => 'Unauthenticated.'], 401);
+    }
+
+    $payableTypeRaw = (string) ($data['payable_type'] ?? 'Package');
     $payableId = $data['payable_id'] ?? null;
-    $business_name = $data['business_name'] ?? null;
-    $addonIds = $data['addon_ids'] ?? [];
-    $isRecurring = $data['is_recurring'] ?? false;
-    $baseSuccessUrl = $data['success_url'] ?? 'http://localhost:8000/stripe/payment/success';
-    $baseCancelUrl = $data['cancel_url'] ?? 'http://localhost:8000/stripe/payment/cancel';
+    $discountMonths = max(1, (int) ($data['discount_months'] ?? $data['discountMonths'] ?? 1));
+    $addonIds = array_values(array_unique(array_map('intval', $data['addon_ids'] ?? [])));
+    $isRecurring = (bool) ($data['is_recurring'] ?? false);
+    $businessName = $data['business_name'] ?? null;
+    $currency = 'usd';
 
+    // ---- Server-side amount ----
+    $productName = null;
+    $amount = null;
+    $payableType = null;
 
-    $interval = 'month';
-    $intervalCount = $discountMonths > 1 ? $discountMonths : 1;
-
-    if ($discountMonths == 12) {
-        $interval = 'year';
-        $intervalCount = 1;
-    }
-
-
-    // Initialize discount and final amount
-    $discount = 0;
-    $finalAmount = $amount;
-
-    // Handle coupon discount
-    if ($couponId) {
-        $coupon = Coupon::find($couponId);
-        if ($coupon && $coupon->isValid()) {
-            $discount = $coupon->getDiscountAmount($amount);
-            $finalAmount -= $discount;
-        } else {
-            return response()->json(['error' => 'Invalid or expired coupon'], 400);
+    if (in_array($payableTypeRaw, ['Package', 'App\\Models\\Package'], true)) {
+        $package = Package::find($payableId);
+        if (!$package) {
+            return response()->json(['success' => false, 'message' => 'Package not found.'], 404);
         }
+        if ($package->type === 'private') {
+            // Same rule as packagePurchase — the direct checkout endpoint
+            // previously let anyone buy a private (custom-priced) package.
+            $assigned = \App\Models\CustomPackageRequest::where('package_id', $package->id)
+                ->where('user_id', $user->id)->exists();
+            if (!$assigned) {
+                return response()->json(['success' => false, 'message' => 'You do not have permission to purchase this package.'], 403);
+            }
+        }
+        $amount = $package->calculateDiscountedPrice($discountMonths);
+        $productName = $package->name;
+        $payableType = 'App\\Models\\Package';
+    } elseif (in_array($payableTypeRaw, ['Invoice', 'App\\Models\\Invoice'], true)) {
+        $invoice = Invoice::where('id', $payableId)
+            ->where('employer_user_id', $user->id)
+            ->first();
+        if (!$invoice) {
+            return response()->json(['success' => false, 'message' => 'Invoice not found.'], 404);
+        }
+        if (!in_array($invoice->status, ['sent', 'overdue'], true)) {
+            return response()->json(['success' => false, 'message' => 'This invoice is not payable.'], 422);
+        }
+        $amount = (float) $invoice->total;
+        $productName = 'Invoice ' . $invoice->invoice_number;
+        $payableType = 'App\\Models\\Invoice';
+        $isRecurring = false;
+        $addonIds = [];
+    } else {
+        return response()->json(['success' => false, 'message' => 'Invalid payable type.'], 422);
     }
 
-    // Ensure the final amount is greater than zero
-    if ($finalAmount <= 0) {
-        return response()->json(['error' => 'Payment amount must be greater than zero'], 400);
+    // Addons priced server-side.
+    $addons = collect();
+    if (!empty($addonIds)) {
+        $addons = PackageAddon::whereIn('id', $addonIds)->get();
+        if ($addons->count() !== count($addonIds)) {
+            return response()->json(['success' => false, 'message' => 'One or more addons were not found.'], 422);
+        }
+        $amount += (float) $addons->sum('price');
     }
+
+    // ---- Coupon: validity + usage limit + association (#15) ----
+    $coupon = null;
+    if (!empty($data['coupon_id']) || !empty($data['coupon_code'])) {
+        $coupon = !empty($data['coupon_id'])
+            ? Coupon::find($data['coupon_id'])
+            : Coupon::where('code', $data['coupon_code'])->first();
+
+        if (!$coupon || !$coupon->isValid()) {
+            return response()->json(['success' => false, 'message' => 'Coupon is invalid, expired, or its usage limit has been reached.'], 400);
+        }
+        if ($coupon->associations()->exists()) {
+            $matches = $coupon->associations()
+                ->where(function ($q) use ($user, $payableId, $payableType) {
+                    $q->where(fn ($w) => $w->where('item_type', 'user')->where('item_id', $user->id));
+                    // Package-scoped coupons only match package purchases —
+                    // an invoice whose id collides with the package id must
+                    // not inherit the discount.
+                    if ($payableType === 'App\\Models\\Package') {
+                        $q->orWhere(fn ($w) => $w->where('item_type', 'package')->where('item_id', (int) $payableId));
+                    }
+                })
+                ->exists();
+            if (!$matches) {
+                return response()->json(['success' => false, 'message' => 'Coupon is not valid for this purchase.'], 400);
+            }
+        }
+        $amount = round(max(0, $amount - $coupon->getDiscountAmount($amount)), 2);
+    }
+
+    $amount = round((float) $amount, 2);
+    if ($amount <= 0) {
+        return response()->json(['success' => false, 'message' => 'Payment amount must be greater than zero.'], 400);
+    }
+
+    $secret = config('services.stripe.secret');
+    if (!$secret) {
+        Log::error('Stripe secret is not configured.');
+        return response()->json(['success' => false, 'message' => 'Payment is not configured. Please contact support.'], 503);
+    }
+
     try {
-        // Set Stripe API key
-        Stripe::setApiKey(config('STRIPE_SECRET'));
-        Stripe::setApiVersion('2024-12-18.acacia');
+        Stripe::setApiKey($secret);
 
-        // Retrieve or create Stripe Customer
-        $user = User::find($userId);
         if (!$user->stripe_customer_id) {
-            $customer = \Stripe\Customer::create([
-                'email' => $user->email,
-                'name' => $user->name,
-            ]);
-            $user->stripe_customer_id = $customer->id;
-            $user->save();
+            $customer = \Stripe\Customer::create(['email' => $user->email, 'name' => $user->name]);
+            $user->forceFill(['stripe_customer_id' => $customer->id])->save();
         } else {
             try {
-                // Verify if the existing Stripe customer ID is valid
                 \Stripe\Customer::retrieve($user->stripe_customer_id);
             } catch (\Stripe\Exception\InvalidRequestException $e) {
-                // If the customer ID is invalid, create a new customer
-                if ($e->getHttpStatus() === 404) { // 404 means "Not Found"
-                    $customer = \Stripe\Customer::create([
-                        'email' => $user->email,
-                        'name' => $user->name,
-                    ]);
-                    $user->stripe_customer_id = $customer->id;
-                    $user->save();
-                } else {
-                    // Re-throw the exception if it's not a "Not Found" error
+                if ($e->getHttpStatus() !== 404) {
                     throw $e;
                 }
+                $customer = \Stripe\Customer::create(['email' => $user->email, 'name' => $user->name]);
+                $user->forceFill(['stripe_customer_id' => $customer->id])->save();
             }
         }
 
-        // Prepare success and cancel URLs
-        $successUrl = "{$baseSuccessUrl}?session_id={CHECKOUT_SESSION_ID}";
-        $cancelUrl = "{$baseCancelUrl}?session_id={CHECKOUT_SESSION_ID}";
+        $interval = $discountMonths === 12 ? 'year' : 'month';
+        $intervalCount = $discountMonths === 12 ? 1 : $discountMonths;
+        $recurring = $isRecurring ? ['interval' => $interval, 'interval_count' => $intervalCount] : null;
 
-        // Prepare line items for the Checkout Session
-        $lineItems = [];
+        $lineItems = [[
+            'price_data' => [
+                'currency' => $currency,
+                'product_data' => ['name' => $productName],
+                'unit_amount' => (int) round($amount * 100),
+                'recurring' => $recurring,
+            ],
+            'quantity' => 1,
+        ]];
 
-        // Add base package price to line items
-        if ($payableType === 'App\\Models\\Package' && $payableId) {
-            $payable = Package::find($payableId);
-            if ($payable) {
-                // Create a Price object for the package
-                $price = \Stripe\Price::create([
-                    'currency' => $currency,
-                    'product_data' => [
-                        'name' => $payable->name,
-                    ],
-                    'unit_amount' => $finalAmount * 100, // Amount in cents
-                    'recurring' => $isRecurring ? ['interval' => $interval, 'interval_count' => $intervalCount] : null,
-                ]);
+        $successUrl = safeReturnUrl($data['success_url'] ?? null, '/payment/success');
+        $cancelUrl = safeReturnUrl($data['cancel_url'] ?? null, '/payment/cancel');
+        $separator = str_contains($successUrl, '?') ? '&' : '?';
+        $successUrl .= $separator . 'session_id={CHECKOUT_SESSION_ID}';
 
-                // Add the Price ID to the line items
-                $lineItems[] = [
-                    'price' => $price->id, // Use the Price ID
-                    'quantity' => 1,
-                ];
-            }
-        }
-
-        // Add addons as additional line items
-        $addonTotal = 0;
-        if (!empty($addonIds)) {
-            foreach ($addonIds as $addonId) {
-                $addon = PackageAddon::find($addonId);
-                if ($addon) {
-                    // Create a Price object for the addon
-                    $price = \Stripe\Price::create([
-                        'currency' => $currency,
-                        'product_data' => [
-                            'name' => $addon->addon_name,
-                        ],
-                        'unit_amount' => $addon->price * 100, // Addon price in cents
-                        'recurring' => $isRecurring ? ['interval' => $interval, 'interval_count' => $intervalCount] : null,
-                    ]);
-
-                    // Add the Price ID to the line items
-                    $lineItems[] = [
-                        'price' => $price->id, // Use the Price ID
-                        'quantity' => 1,
-                    ];
-                    $addonTotal += $addon->price;
-                }
-            }
-
-            // Add the addon total to the final payment amount
-            $finalAmount += $addonTotal;
-
-            // Create user package addons
-            createUserPackageAddons($userId, $payableId, $addonIds, null); // Pass null for purchase_id (will be updated later)
-        }
-
-        // Step 1: Create a Checkout Session
-        $sessionData = [
-            'payment_method_types' => ['card', 'amazon_pay', 'us_bank_account'],
-            'mode' => $isRecurring ? 'subscription' : 'payment', // Use 'subscription' mode for recurring payments
+        $session = \Stripe\Checkout\Session::create([
+            'payment_method_types' => ['card'],
+            'mode' => $isRecurring ? 'subscription' : 'payment',
             'customer' => $user->stripe_customer_id,
             'line_items' => $lineItems,
             'success_url' => $successUrl,
             'cancel_url' => $cancelUrl,
-            'subscription_data' => [
-                'metadata' => [
-                    'package_id' => $payableId, // Add package_id to subscription metadata
-                    'user_id' => $userId, // Optionally add user_id to metadata
-                    'business_name' => $business_name, // Optionally add business_name to metadata
-                ],
-            ],
-        ];
-
-        // Create the Checkout Session
-        $session = \Stripe\Checkout\Session::create($sessionData);
-
-
-
-
-
-
-
-        // Create a payment record only for one-time payments
-        if (!$isRecurring) {
-            $payment = Payment::create([
-                'user_id' => $userId,
-                'gateway' => 'stripe',
-                'amount' => $finalAmount,
-                'currency' => $currency,
-                'status' => 'pending',
-                'session_id' => $session->id, // Use session ID as transaction ID
+            'metadata' => [
+                'user_id' => (string) $user->id,
                 'payable_type' => $payableType,
-                'payable_id' => $payableId,
-                'business_name' => $business_name,
-                'coupon_id' => $couponId,
-                'is_recurring' => false,
-            ]);
+                'payable_id' => (string) $payableId,
+                'discount_months' => (string) $discountMonths,
+                'coupon_id' => $coupon ? (string) $coupon->id : '',
+                'business_name' => (string) ($businessName ?? ''),
+            ],
+            'subscription_data' => $isRecurring ? [
+                'metadata' => [
+                    'user_id' => (string) $user->id,
+                    'package_id' => (string) $payableId,
+                    'discount_months' => (string) $discountMonths,
+                    'coupon_id' => $coupon ? (string) $coupon->id : '',
+                    'business_name' => (string) ($businessName ?? ''),
+                ],
+            ] : null,
+        ]);
 
-            // Update the session URL with the payment ID
-            $successUrl = "{$baseSuccessUrl}?payment_id={$payment->id}&session_id={CHECKOUT_SESSION_ID}";
-            $cancelUrl = "{$baseCancelUrl}?payment_id={$payment->id}&session_id={CHECKOUT_SESSION_ID}";
+        // Payment record for BOTH modes so the webhook can reconcile (#16/#26).
+        $payment = Payment::create([
+            'user_id' => $user->id,
+            'gateway' => 'stripe',
+            'amount' => $amount,
+            'currency' => strtoupper($currency),
+            'status' => 'pending',
+            'session_id' => $session->id,
+            'payable_type' => $payableType,
+            'payable_id' => $payableId,
+            'business_name' => $businessName,
+            'coupon_id' => $coupon?->id,
+            'discount_months' => $discountMonths,
+        ]);
 
-            // Update the session with the new URLs
-            $session = \Stripe\Checkout\Session::update($session->id, [
-                'success_url' => $successUrl,
-                'cancel_url' => $cancelUrl,
-            ]);
+        if (!empty($addonIds) && $payableType === 'App\\Models\\Package') {
+            createUserPackageAddons($user->id, (int) $payableId, $addonIds, $payment->id);
         }
 
-        // Return the Checkout Session URL
-        return response()->json(['session_url' => $session->url]);
-    } catch (\Exception $e) {
-        // Handle any exceptions
-        return response()->json(['error' => $e->getMessage()], 500);
+        return response()->json([
+            'success' => true,
+            'message' => 'Checkout session created.',
+            'session_url' => $session->url,
+            'session_id' => $session->id,
+            'amount' => $amount,
+            'currency' => strtoupper($currency),
+        ]);
+    } catch (\Throwable $e) {
+        Log::error('Stripe checkout session failed: ' . $e->getMessage());
+        return response()->json(['success' => false, 'message' => 'Payment processing failed. Please try again.'], 502);
     }
 }
 
-/**
- * Create user_package_addons for a user based on selected addons.
- *
- * @param int $userId
- * @param int $packageId
- * @param array $addonIds
- * @param int|null $purchaseId
- * @return void
- */
 function createUserPackageAddons(int $userId, int $packageId, array $addonIds, $purchaseId): void
 {
     foreach ($addonIds as $addonId) {

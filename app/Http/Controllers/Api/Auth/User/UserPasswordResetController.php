@@ -3,103 +3,78 @@
 namespace App\Http\Controllers\Api\Auth\User;
 
 use App\Models\User;
-use Illuminate\Support\Str;
 use Illuminate\Http\Request;
 use App\Mail\PasswordResetMail;
-use Illuminate\Support\Facades\Log;
-use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Password;
 use Illuminate\Auth\Events\PasswordReset;
+use App\Http\Controllers\Controller;
 use Illuminate\Support\Facades\Validator;
 
 class UserPasswordResetController extends Controller
 {
     /**
-     * Send a password reset link to the user.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return \Illuminate\Http\JsonResponse
+     * Generic response whether or not the account exists (#12 enumeration).
+     * The reset link always points at our configured frontend/dashboard —
+     * a client-supplied redirect_url is never used (token leak).
      */
-
-
     public function sendResetLinkEmail(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'email' => 'required|email|exists:users,email',
-            'redirect_url' => 'required|url'
+            'email' => 'required|email',
         ]);
-
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 422);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
-        $email = $request->input('email');
-        $frontendUrl = rtrim((string) env('FRONTEND_URL', ''), '/');
-        $resetUrlBase = $frontendUrl ? ($frontendUrl . '/reset-password') : $request->input('redirect_url');
+        $generic = response()->json([
+            'success' => true,
+            'message' => 'If an account exists for this email, a password reset link has been sent.',
+        ], 200);
 
-        // Find the user by email
-        $user = User::where('email', $email)->first();
+        $account = User::where('email', strtolower(trim((string) $request->input('email'))))->first();
+        if (!$account) {
+            return $generic;
+        }
 
-        // Send the password reset link
-        $response = Password::sendResetLink(
+        $resetUrlBase = frontendUrl() . '/reset-password';
+        Password::broker('users')->sendResetLink(
             $request->only('email'),
             function ($user, $token) use ($resetUrlBase) {
-                // Create the full reset URL
-                $resetUrl = "{$resetUrlBase}?token={$token}&email={$user->email}";
-
-                // Send the email
+                $resetUrl = $resetUrlBase . '?token=' . urlencode($token) . '&email=' . urlencode($user->email);
                 Mail::to($user->email)->send(new PasswordResetMail($user, $resetUrl));
             }
         );
 
-        // Return response based on whether the reset link was sent
-        if ($response == Password::RESET_LINK_SENT) {
-            return response()->json([
-                'status' => __($response),
-                'user' => [
-                    'name' => $user->name,
-                    'email' => $user->email
-                ]
-            ], 200);
-        } else {
-            return response()->json(['error' => __($response)], 400);
-        }
+        return $generic;
     }
 
-
-
-    /**
-     * Reset the user password.
-     *
-     * @param  \Illuminate\Http\Request  $request
-     * @return \Illuminate\Http\JsonResponse
-     */
     public function reset(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'token' => 'required',
-            'email' => 'required|email|exists:users,email',
-            'password' => 'required|confirmed|min:8',
+            'token' => 'required|string',
+            'email' => 'required|email',
+            'password' => 'required|string|confirmed|min:8',
         ]);
-
         if ($validator->fails()) {
-            return response()->json(['errors' => $validator->errors()], 422);
+            return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
-        $response = Password::reset(
+        $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+        $response = Password::broker('users')->reset(
             $request->only('email', 'password', 'password_confirmation', 'token'),
             function ($user, $password) {
                 $user->password = Hash::make($password);
+                // Revoke all previously issued JWTs.
+                $user->tokens_valid_after = now()->addSecond();
                 $user->save();
-
                 event(new PasswordReset($user));
             }
         );
 
         return $response == Password::PASSWORD_RESET
-            ? response()->json(['message' => 'Password has been reset successfully.'])
-            : response()->json(['error' => 'Unable to reset password.'], 500);
+            ? response()->json(['success' => true, 'message' => 'Password has been reset successfully.'])
+            : response()->json(['success' => false, 'message' => 'This password reset link is invalid or has expired.'], 422);
     }
 }

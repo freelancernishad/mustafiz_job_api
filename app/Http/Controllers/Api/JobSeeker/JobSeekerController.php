@@ -19,7 +19,7 @@ class JobSeekerController extends Controller
      */
     public function getProfile(Request $request, $id = null)
     {
-        if (Auth::guard('admin')->check()) {
+        if (isAdminRequest($request)) {
             // Admin is authenticated, fetch JobSeeker by ID
             $jobSeeker = JobSeeker::with([
             'HiringRequests' => function ($query) {
@@ -58,9 +58,7 @@ class JobSeekerController extends Controller
             'id_no' => $jobSeeker->id_no,
             'phone_number' => $jobSeeker->phone_number,
             'email' => $jobSeeker->email,
-            'email_verified_at' => $jobSeeker->email_verified_at,
-            'otp_expires_at' => $jobSeeker->otp_expires_at,
-            'email_verified' => $jobSeeker->email_verified,
+            'email_verified' => (bool) $jobSeeker->user?->email_verified_at,
             'location' => $jobSeeker->location,
             'post_code' => $jobSeeker->post_code,
             'city' => $jobSeeker->city,
@@ -107,7 +105,7 @@ class JobSeekerController extends Controller
     {
         if (Auth::guard('job_seeker')->check()) {
             $jobSeeker = Auth::guard('job_seeker')->user();
-        } elseif (Auth::guard('admin')->check() && $request->has('job_seeker_id')) {
+        } elseif (isAdminRequest($request) && $request->has('job_seeker_id')) {
             $jobSeeker = JobSeeker::findOrFail($request->job_seeker_id);
         } else {
             return response()->json(['message' => 'Unauthorized'], 403);
@@ -149,8 +147,8 @@ class JobSeekerController extends Controller
      */
     public function updateResume(Request $request)
     {
-        if (Auth::guard('api')->check()) {
-            $user = Auth::guard('api')->user();
+        if ((Auth::guard('user')->check() || Auth::guard('api')->check())) {
+            $user = Auth::guard('user')->user() ?? Auth::guard('api')->user();
             $jobSeeker = $user->jobSeeker;
 
             if (!$jobSeeker) {
@@ -169,7 +167,7 @@ class JobSeekerController extends Controller
 
 
 
-        } elseif (Auth::guard('admin')->check() && $request->has('job_seeker_id')) {
+        } elseif (isAdminRequest($request) && $request->has('job_seeker_id')) {
             $jobSeeker = JobSeeker::findOrFail($request->job_seeker_id);
 
         } else {
@@ -208,93 +206,42 @@ class JobSeekerController extends Controller
 
 
     public function downloadResume(Request $request)
-{
-    // Check if the user is authenticated via API
-    if (Auth::guard('api')->check()) {
-        $user = Auth::guard('api')->user();
-        $jobSeeker = $user->jobSeeker;
-
-        if (!$jobSeeker) {
-            return response()->json([
-                'status' => false,
-                'message' => 'JobSeeker profile not found for user.',
-            ], 404);
+    {
+        $jobSeeker = null;
+        $user = Auth::guard('user')->user() ?? Auth::guard('api')->user();
+        if ($user) {
+            if ($user->active_profile !== 'JobSeeker' || !$user->jobSeeker) {
+                return response()->json(['success' => false, 'status' => false, 'message' => 'JobSeeker profile not found.'], 404);
+            }
+            $jobSeeker = $user->jobSeeker;
+        } elseif (isAdminRequest($request) && $request->filled('job_seeker_id')) {
+            $jobSeeker = JobSeeker::find($request->job_seeker_id);
         }
 
-        // Check if the user's active profile is JobSeeker
-        if ($user->active_profile !== 'JobSeeker') {
-            return response()->json([
-                'status' => false,
-                'message' => 'You must have an active JobSeeker profile to access this.',
-            ], 403);
+        if (!$jobSeeker || empty($jobSeeker->resume)) {
+            return response()->json(['success' => false, 'status' => false, 'message' => 'Resume not found.'], 404);
         }
 
-        // Get the resume file URL from the JobSeeker model
-        $resumeUrl = $jobSeeker->resume;
-
-        // Check if the resume URL exists and is valid
-        if (!$resumeUrl) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Resume not found.',
-            ], 404);
+        // Stored value may be a full S3 URL or a storage path; download
+        // through the disk either way (#18).
+        $path = $jobSeeker->resume;
+        $base = config('filesystems.disks.s3.url') ?: config('filesystems.disks.s3.file_load_base');
+        if ($base && str_starts_with($path, rtrim($base, '/') . '/')) {
+            $path = substr($path, strlen(rtrim($base, '/')) + 1);
+        } elseif (filter_var($path, FILTER_VALIDATE_URL)) {
+            $path = ltrim((string) parse_url($path, PHP_URL_PATH), '/');
+            $bucket = config('filesystems.disks.s3.bucket');
+            if ($bucket && str_starts_with($path, $bucket . '/')) {
+                $path = substr($path, strlen($bucket) + 1);
+            }
         }
 
-        Log::info($resumeUrl);
-        // Optionally check if URL is a valid public S3 URL
-        if (!filter_var($resumeUrl, FILTER_VALIDATE_URL)) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Invalid resume URL.',
-            ], 404);
+        $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION)) ?: 'pdf';
+        if (!\Illuminate\Support\Facades\Storage::disk('s3')->exists($path)) {
+            return response()->json(['success' => false, 'status' => false, 'message' => 'Resume file not found.'], 404);
         }
 
-        // Return the file as a direct download response
-        $fileExtension = pathinfo($resumeUrl, PATHINFO_EXTENSION);
-        $mimeType = match ($fileExtension) {
-            'pdf' => 'application/pdf',
-            'doc', 'docx' => 'application/msword',
-            'jpeg', 'jpg' => 'image/jpeg',
-            'png' => 'image/png',
-            default => 'application/octet-stream',
-        };
-
-        return response()->download($resumeUrl, 'resume.' . $fileExtension, [
-            'Content-Type' => $mimeType,
-        ]);
-
-    } elseif (Auth::guard('admin')->check() && $request->has('job_seeker_id')) {
-        // Admin can download another JobSeeker's resume if job_seeker_id is provided
-        $jobSeeker = JobSeeker::findOrFail($request->job_seeker_id);
-
-        $resumeUrl = $jobSeeker->resume;
-
-        // Check if the resume URL exists and is valid
-        if (!$resumeUrl) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Resume not found.',
-            ], 404);
-        }
-
-        // Optionally check if URL is a valid public S3 URL
-        if (!filter_var($resumeUrl, FILTER_VALIDATE_URL)) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Invalid resume URL.',
-            ], 404);
-        }
-
-        // Return the file as a direct download response
-        return response()->download($resumeUrl, 'resume.pdf', [
-            'Content-Type' => 'application/pdf', // Adjust MIME type as needed
-        ]);
-
-    } else {
-        return response()->json(['message' => 'Unauthorized'], 403);
+        return \Illuminate\Support\Facades\Storage::disk('s3')
+            ->download($path, 'resume.' . $extension);
     }
-}
-
-
-
 }

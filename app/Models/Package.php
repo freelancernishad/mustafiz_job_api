@@ -53,7 +53,7 @@ class Package extends Model
     // Accessor to get the discount rate dynamically
     public function getDiscountRateAttribute()
     {
-        $durationMonths = request()->query('discount_months', 0); // Get duration from URL query
+        $durationMonths = max(1, min(36, (int) request()->query('discount_months', 1)));
         $discountData = applyDiscount($this->price, $durationMonths, $this->discounts->toArray());
 
         return $discountData['discount_rate']; // Return the calculated discount rate
@@ -62,7 +62,7 @@ class Package extends Model
     // Accessor to get the discounted price dynamically
     public function getDiscountedPriceAttribute()
     {
-        $durationMonths = request()->query('discount_months', 0); // Get duration from URL query
+        $durationMonths = max(1, min(36, (int) request()->query('discount_months', 1)));
         $discountData = applyDiscount($this->price, $durationMonths, $this->discounts->toArray());
 
         return $discountData['discounted_price']; // Return the calculated discounted price

@@ -21,15 +21,17 @@ class NotificationController extends Controller
     public function index(Request $request)
     {
         // Check if the request is from a user or admin
-        if (Auth::guard('user')->check()) {
+        if (isUserRequest($request)) {
             $user = Auth::guard('user')->user();
             $notifications = Notification::where('user_id', $user->id)
                 ->orderBy('created_at', 'desc')
+                ->limit(clampedPerPage($request->input('per_page'), 50))
                 ->get();
-        } elseif (Auth::guard('admin')->check()) {
+        } elseif (isAdminRequest($request)) {
             $admin = Auth::guard('admin')->user();
-            $notifications = Notification::where('admin_id', $admin->id) // Only fetch notifications for the admin
+            $notifications = Notification::where('admin_id', $admin->id)
                 ->orderBy('created_at', 'desc')
+                ->limit(clampedPerPage($request->input('per_page'), 50))
                 ->get();
         } else {
             return response()->json([
@@ -51,12 +53,12 @@ class NotificationController extends Controller
     public function markAsRead(Request $request, $id)
     {
         // Check if the request is from a user or admin
-        if (Auth::guard('user')->check()) {
+        if (isUserRequest($request)) {
             $user = Auth::guard('user')->user();
             $notification = Notification::where('id', $id)
                 ->where('user_id', $user->id)
                 ->first();
-        } elseif (Auth::guard('admin')->check()) {
+        } elseif (isAdminRequest($request)) {
             $admin = Auth::guard('admin')->user();
             $notification = Notification::where('id', $id)
                 ->where('admin_id', $admin->id)
@@ -105,9 +107,9 @@ class NotificationController extends Controller
         // Validate the request using Validator
         $validator = Validator::make($request->all(), [
             'user_id' => 'required|exists:users,id',
-            'message' => 'required|string',
-            'type' => 'nullable|string',
-            'related_model' => 'nullable|string',
+            'message' => 'required|string|max:1000',
+            'type' => 'nullable|string|max:50',
+            'related_model' => 'nullable|string|max:100',
             'related_model_id' => 'nullable|integer',
         ]);
 

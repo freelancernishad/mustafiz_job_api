@@ -27,13 +27,14 @@ public function index(Request $request)
         $perPage = 10;
     }
     $status = $request->input('status');
-    $search = trim((string) $request->input('search', ''));
+    $search = escapeLike(trim((string) $request->input('search', '')));
     $userId = $request->input('user_id');
     $allowedSorts = ['created_at', 'updated_at', 'id', 'status'];
     $sortBy = in_array($request->input('sort_by'), $allowedSorts, true) ? $request->input('sort_by') : 'created_at';
     $sortOrder = strtolower((string) $request->input('sort_order', 'desc')) === 'asc' ? 'asc' : 'desc';
 
     $query = HiringRequest::with([
+        'review',
         'AssignedJobSeekers' => function ($query) {
             $query->select('job_seekers.id', 'users.name as job_seeker_name', 'users.email as job_seeker_email', 'job_seekers.member_id')
                 ->join('users', 'users.id', '=', 'job_seekers.user_id')
@@ -55,22 +56,44 @@ public function index(Request $request)
         });
     }
 
-    if (auth()->guard('admin')->check()) {
+    if (isAdminRequest($request)) {
         if (!empty($userId)) {
             $query->where('user_id', $userId);
         }
-    } else if (auth()->guard('api')->check()) {
-        $user = auth()->guard('api')->user();
-        $query->where('user_id', $user->id);
+    } else if (isUserRequest($request)) {
+        $query->where('user_id', auth()->guard('user')->id());
+    } else {
+        // Neither a genuine admin nor user token: see nothing.
+        $query->whereRaw('1 = 0');
     }
 
     $query->orderBy($sortBy, $sortOrder);
 
     $HiringRequests = $query->paginate($perPage);
 
-    // Add matched job seekers to each HiringRequest model instance
-    $HiringRequests->getCollection()->transform(function ($hiringRequest) {
-        $hiringRequest->matched_job_seekers_count  = $hiringRequest->matchedJobSeekers();
+    // Matched counts for the whole page in two queries (#40 N+1: this was
+    // 2 queries per row via matchedJobSeekers(), plus review appends).
+    $assignedIds = DB::table('hiring_request_job_seeker')
+        ->join('hiring_requests', 'hiring_requests.id', '=', 'hiring_request_job_seeker.hiring_request_id')
+        ->where('hiring_requests.status', '!=', 'completed')
+        ->where('hiring_request_job_seeker.status', 'assigned')
+        ->pluck('hiring_request_job_seeker.job_seeker_id')->unique()->all();
+    $categoryCounts = DB::table('applied_jobs')
+        ->where('status', 'approved')
+        ->whereNotIn('job_seeker_id', $assignedIds ?: [0])
+        ->selectRaw('category, COUNT(DISTINCT job_seeker_id) as cnt')
+        ->groupBy('category')->pluck('cnt', 'category');
+    $HiringRequests->getCollection()->transform(function ($hiringRequest) use ($categoryCounts) {
+        $names = collect(is_string($hiringRequest->selected_categories)
+            ? json_decode($hiringRequest->selected_categories, true)
+            : ($hiringRequest->selected_categories ?? []))
+            ->pluck('name')->filter()->unique();
+        // Single-category requests are exact; multi-category sums the
+        // per-category counts (a seeker approved in two categories may be
+        // counted twice — acceptable for a dashboard hint, and the exact
+        // list is available via available-job-seekers).
+        $hiringRequest->matched_job_seekers_count = (int) $names
+            ->sum(fn ($name) => (int) ($categoryCounts[$name] ?? 0));
         return $hiringRequest;
     });
 
@@ -98,6 +121,19 @@ public function show($id)
 
     return response()->json([
             'id' => $hiringRequest->id,
+            // Deep-test integration: quote prefill fields dashboard needs.
+            'name' => $hiringRequest->name,
+            'email' => $hiringRequest->email,
+            'phone' => $hiringRequest->phone,
+            'how_did_you_hear' => $hiringRequest->how_did_you_hear,
+            'event_date' => $hiringRequest->event_date,
+            'start_time' => $hiringRequest->start_time,
+            'categories' => $hiringRequest->categories,
+            'number_of_guests' => $hiringRequest->number_of_guests,
+            'event_location' => $hiringRequest->event_location,
+            'event_details' => $hiringRequest->event_details,
+            'area' => $hiringRequest->area,
+            'budget' => $hiringRequest->budget,
             'selected_industry' => $hiringRequest->selected_industry,
             'selected_categories' => $hiringRequest->selected_categories,
             'job_descriptions' => $hiringRequest->job_descriptions,
@@ -113,6 +149,7 @@ public function show($id)
             'model_name' => $hiringRequest->model_name,
             'min_yearly_salary' => $hiringRequest->min_yearly_salary,
             'mix_yearly_salary' => $hiringRequest->mix_yearly_salary,
+            'max_yearly_salary' => $hiringRequest->mix_yearly_salary,
             'total_hours' => $hiringRequest->total_hours,
             'start_date' => $hiringRequest->start_date,
             'end_date' => $hiringRequest->end_date,
@@ -142,7 +179,8 @@ public function show($id)
                     'member_id' => $js->member_id,
                     'average_review_rating' => $js->average_review_rating,
                     'review_summary' => $js->review_summary,
-                    'approved_job_roles' => $js->approved_job_roles,
+                    'approved_job_roles' => $js->approved_job_category,
+                    'approved_job_category' => $js->approved_job_category,
                     'pivot' => $js->pivot,
                     'applied_jobs' => $js->applied_jobs,
                     'user' => [
@@ -169,7 +207,8 @@ public function show($id)
                     'member_id' => $js->member_id,
                     'average_review_rating' => $js->average_review_rating,
                     'review_summary' => $js->review_summary,
-                    'approved_job_roles' => $js->approved_job_roles,
+                    'approved_job_roles' => $js->approved_job_category,
+                    'approved_job_category' => $js->approved_job_category,
                     'pivot' => $js->pivot,
                     'applied_jobs' => $js->applied_jobs,
                     'user' => [
@@ -198,11 +237,11 @@ public function show($id)
     public function assignJobSeekers(Request $request, $id)
     {
         $validator = Validator::make($request->all(), [
-            'job_seekers' => 'required|array',
-            'job_seekers.*.id' => 'required|exists:job_seekers,id',
-            'job_seekers.*.hourly_rate' => 'required|numeric|min:0',
-            'job_seekers.*.total_hours' => 'required|integer|min:0',
-            'job_seekers.*.total_amount' => 'required|numeric|min:0',
+            'job_seekers' => 'required|array|min:1|max:100',
+            'job_seekers.*.id' => 'required|distinct|exists:job_seekers,id',
+            'job_seekers.*.hourly_rate' => 'required|numeric|min:0.01|max:100000',
+            'job_seekers.*.total_hours' => 'required|integer|min:1|max:100000',
+            'job_seekers.*.total_amount' => 'nullable|numeric|min:0',
             'job_seekers.*.job_application_id' => 'nullable|exists:applied_jobs,id',
         ]);
 
@@ -219,50 +258,52 @@ public function show($id)
             return response()->json(['message' => 'HiringRequest not found'], 404);
         }
 
-        // Prepare job seeker data for sync
-        $jobSeekerData = [];
-        foreach ($request->job_seekers as $jobSeeker) {
-            $jobSeekerData[$jobSeeker['id']] = [
-                'hourly_rate' => $jobSeeker['hourly_rate'],
-                'total_hours' => $jobSeeker['total_hours'],
-                'total_amount' => $jobSeeker['total_amount'],
-            ];
+        if (in_array($hiringRequest->status, ['completed', 'canceled', 'cancelled'], true)) {
+            return response()->json(['success' => false, 'message' => 'This hiring request is closed.'], 422);
+        }
 
-            // Update AppliedJob status to 'approved'
-            if (isset($jobSeeker['job_application_id'])) {
-                $appliedJob = AppliedJob::find($jobSeeker['job_application_id']);
-                if ($appliedJob) {
-                    $appliedJob->status = 'approved';
-                    $appliedJob->save();
+        // Validate applications + double-booking before writing (#25).
+        foreach ($request->job_seekers as $entry) {
+            if (!empty($entry['job_application_id'])) {
+                $appliedJob = AppliedJob::find($entry['job_application_id']);
+                if (!$appliedJob || (int) $appliedJob->job_seeker_id !== (int) $entry['id']) {
+                    return response()->json(['success' => false, 'message' => 'Job application does not belong to the specified candidate.'], 422);
                 }
             }
-        }
-
-        // Sync the job seekers with pivot data
-        // $hiringRequest->jobSeekers()->sync($jobSeekerData);
-        // First, update status to 'assigned' for job seekers that are already attached but have status 'released'
-        foreach (array_keys($jobSeekerData) as $jobSeekerId) {
-            $pivot = $hiringRequest->jobSeekers()->wherePivot('job_seeker_id', $jobSeekerId)->first();
-          
-            if ($pivot && $pivot->pivot->status == 'released') {
-                $hiringRequest->jobSeekers()->updateExistingPivot($jobSeekerId, [
-                    'status' => 'assigned',
-                    'hourly_rate' => $jobSeekerData[$jobSeekerId]['hourly_rate'],
-                    'total_hours' => $jobSeekerData[$jobSeekerId]['total_hours'],
-                    'total_amount' => $jobSeekerData[$jobSeekerId]['total_amount'],
-                ]);
-                unset($jobSeekerData[$jobSeekerId]);
+            $doubleBooked = DB::table('hiring_request_job_seeker')
+                ->join('hiring_requests', 'hiring_requests.id', '=', 'hiring_request_job_seeker.hiring_request_id')
+                ->where('hiring_request_job_seeker.job_seeker_id', $entry['id'])
+                ->where('hiring_request_job_seeker.status', 'assigned')
+                ->where('hiring_request_job_seeker.hiring_request_id', '!=', $hiringRequest->id)
+                ->whereNotIn('hiring_requests.status', ['completed', 'canceled', 'cancelled'])
+                ->exists();
+            if ($doubleBooked) {
+                return response()->json(['success' => false, 'message' => 'A candidate is already assigned to another active hiring request.'], 422);
             }
         }
 
-        // Attach or update the rest (new or already assigned)
-        if (!empty($jobSeekerData)) {
+        DB::transaction(function () use ($request, $hiringRequest) {
+            $jobSeekerData = [];
+            foreach ($request->job_seekers as $jobSeeker) {
+                // Server-computed total — client total_amount is ignored.
+                $jobSeekerData[$jobSeeker['id']] = [
+                    'hourly_rate' => $jobSeeker['hourly_rate'],
+                    'total_hours' => $jobSeeker['total_hours'],
+                    'total_amount' => round((float) $jobSeeker['hourly_rate'] * (int) $jobSeeker['total_hours'], 2),
+                    'status' => 'assigned',
+                ];
+                if (!empty($jobSeeker['job_application_id'])) {
+                    AppliedJob::where('id', $jobSeeker['job_application_id'])
+                        ->where('job_seeker_id', $jobSeeker['id'])
+                        ->update(['status' => 'approved']);
+                }
+            }
             $hiringRequest->jobSeekers()->syncWithoutDetaching($jobSeekerData);
-        }
-
-        // Update HiringRequest status
-        $hiringRequest->status = 'assigned';
-        $hiringRequest->save();
+            if ($hiringRequest->status !== 'confirmed') {
+                $hiringRequest->status = 'assigned';
+            }
+            $hiringRequest->save();
+        });
 
         // Update PostJob status if it exists for this HiringRequest
         $postJob = PostJob::where('hiring_request_id', $hiringRequest->id)->first();
@@ -273,7 +314,7 @@ public function show($id)
 
         // Notify employer and assigned job seekers
         try {
-            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $frontendUrl = frontendUrl();
             $assignedNames = [];
             foreach ($request->job_seekers as $entry) {
                 $seeker = JobSeeker::with('user')->find($entry['id']);
@@ -291,7 +332,7 @@ public function show($id)
                             'Request ID' => '#' . $hiringRequest->id,
                             'Rate' => '$' . number_format((float) $entry['hourly_rate'], 2) . '/hr',
                             'Hours' => (string) $entry['total_hours'],
-                            'Total' => '$' . number_format((float) $entry['total_amount'], 2),
+                            'Total' => '$' . number_format(round((float) $entry['hourly_rate'] * (int) $entry['total_hours'], 2), 2),
                         ],
                         'View Dashboard',
                         $frontendUrl . '/dashboard'
@@ -364,14 +405,16 @@ public function show($id)
             })->where('job_seeker_id', $jobSeekerId)->first();
 
             if ($appliedJob) {
-                $appliedJob->status = 'released';
+                // applied_jobs.status enum is pending/approved/rejected —
+                // 'released' violated the DB check constraint (500).
+                $appliedJob->status = 'pending';
                 $appliedJob->save();
             }
         }
 
         // Notify employer and released job seeker
         try {
-            $frontendUrl = rtrim(env('FRONTEND_URL', 'https://mustafiz-foundation-job-portal.softwebsys.com'), '/');
+            $frontendUrl = frontendUrl();
             $seeker = JobSeeker::with('user')->find($jobSeekerId);
             if ($seeker && $seeker->user && $seeker->user->email) {
                 \Illuminate\Support\Facades\Mail::to($seeker->user->email)->send(new \App\Mail\MustafizNotificationMail(
@@ -428,7 +471,7 @@ public function show($id)
     public function updateStatus(Request $request, $id)
     {
         $validator = Validator::make($request->all(), [
-            'status' => 'required|in:assigned,completed,canceled', // Only valid statuses
+            'status' => 'required|in:pending,assigned,confirmed,completed,canceled,cancelled',
             'job_seeker_ids' => 'required_if:status,assigned|array', // Only require job_seeker_ids if status is 'assigned'
             'job_seeker_ids.*' => 'exists:job_seekers,id', // Ensure all JobSeeker IDs exist
         ]);
@@ -443,17 +486,56 @@ public function show($id)
             return response()->json(['message' => 'HiringRequest not found'], 404);
         }
 
-        // If status is 'assigned', assign JobSeekers
-        if ($request->status == 'assigned') {
-            $HiringRequest->assignJobSeekers($request->job_seeker_ids);
+        // DB enum is 'canceled' (one l); accept the other spelling as alias.
+        $targetStatus = $request->status === 'cancelled' ? 'canceled' : $request->status;
+        $transitions = [
+            'pending' => ['assigned', 'confirmed', 'canceled', 'cancelled'],
+            'assigned' => ['completed', 'canceled', 'cancelled', 'pending'],
+            'confirmed' => ['assigned', 'completed', 'canceled', 'cancelled'],
+            'completed' => [],
+            'canceled' => [],
+            'cancelled' => [],
+        ];
+        $current = $HiringRequest->status ?: 'pending';
+        if ($targetStatus !== $current && !in_array($targetStatus, $transitions[$current] ?? [], true)) {
+            return response()->json(['success' => false, 'message' => "Hiring request cannot move from {$current} to {$targetStatus}."], 422);
+        }
+
+        if ($targetStatus == 'assigned') {
+            $ids = array_values(array_unique(array_map('intval', $request->job_seeker_ids ?? [])));
+            // Same double-booking guard as assignJobSeekers — this path
+            // previously bypassed it (and sync() wiped pivot rates/status).
+            $doubleBooked = DB::table('hiring_request_job_seeker')
+                ->join('hiring_requests', 'hiring_requests.id', '=', 'hiring_request_job_seeker.hiring_request_id')
+                ->whereIn('hiring_request_job_seeker.job_seeker_id', $ids)
+                ->where('hiring_request_job_seeker.status', 'assigned')
+                ->where('hiring_request_job_seeker.hiring_request_id', '!=', $HiringRequest->id)
+                ->whereNotIn('hiring_requests.status', ['completed', 'canceled'])
+                ->exists();
+            if ($doubleBooked) {
+                return response()->json(['success' => false, 'message' => 'A candidate is already assigned to another active hiring request.'], 422);
+            }
+            $sync = [];
+            foreach ($ids as $candidateId) {
+                $existing = DB::table('hiring_request_job_seeker')
+                    ->where('hiring_request_id', $HiringRequest->id)
+                    ->where('job_seeker_id', $candidateId)->first();
+                $sync[$candidateId] = [
+                    'hourly_rate' => $existing->hourly_rate ?? 0,
+                    'total_hours' => $existing->total_hours ?? 0,
+                    'total_amount' => $existing->total_amount ?? 0,
+                    'status' => 'assigned',
+                ];
+            }
+            $HiringRequest->jobSeekers()->syncWithoutDetaching($sync);
         }
 
         // Update the status of the HiringRequest
-        $HiringRequest->status = $request->status;
+        $HiringRequest->status = $targetStatus;
         $HiringRequest->save();
 
         // If status is 'completed', send an email for review
-        if ($request->status == 'completed') {
+        if ($targetStatus == 'completed') {
             try {
                 Mail::to($HiringRequest->email)->send(new ReviewRequestMail($HiringRequest));
                 Log::info('Email sent successfully to: ' . $HiringRequest->email);
@@ -467,12 +549,16 @@ public function show($id)
 
     public function getAvailableJobSeekers(Request $request)
     {
+        if (!$request->filled('hiring_request_id') && $request->filled('request_quote_id')) {
+            $request->merge(['hiring_request_id' => $request->input('request_quote_id')]);
+        }
         $request->validate([
             'hiring_request_id' => 'nullable|exists:hiring_requests,id',
+            'request_quote_id' => 'nullable|exists:hiring_requests,id',
             'per_page' => 'nullable|integer|min:1',
         ]);
 
-        $perPage = $request->input('per_page', 10);
+        $perPage = clampedPerPage($request->input('per_page'), 10);
 
         // Eager load user
         $query = JobSeeker::with('user');
@@ -551,91 +637,108 @@ public function show($id)
 
     public function confirmQuote(Request $request, $id)
     {
-        // Validate the request
         $validator = Validator::make($request->all(), [
-            'area' => 'nullable|string',
-            'name' => 'nullable|string',
-            'email' => 'nullable|email',
-            'phone' => 'nullable|string',
-            'how_did_you_hear' => 'nullable|string',
+            'area' => 'nullable|string|max:255',
+            'name' => 'nullable|string|max:255',
+            'email' => 'nullable|email|max:255',
+            'phone' => 'nullable|string|max:30',
+            'how_did_you_hear' => 'nullable|string|max:255',
             'event_date' => 'nullable|date',
-            'start_time' => 'nullable|string',
-            'categories' => 'nullable|array',
+            'start_time' => 'nullable|string|max:50',
+            'categories' => 'nullable|array|max:50',
             'categories.*.id' => 'nullable|integer',
-            'categories.*.name' => 'nullable|string',
-            'categories.*.count' => 'nullable|integer',
-            'number_of_guests' => 'nullable|integer',
-            'event_location' => 'nullable|string',
-            'event_details' => 'nullable|string',
-            'type_of_hiring' => 'nullable|string',
-            'budget' => 'nullable|numeric',
-            'success_url' => 'required|url',
-            'cancel_url' => 'required|url',
+            'categories.*.name' => 'nullable|string|max:255',
+            'categories.*.count' => 'nullable|integer|min:0',
+            'number_of_guests' => 'nullable|integer|min:0',
+            'event_location' => 'nullable|string|max:255',
+            'event_details' => 'nullable|string|max:5000',
+            'type_of_hiring' => 'nullable|string|max:100',
+            'budget' => 'required|numeric|min:1|max:10000000',
+            'success_url' => 'nullable|url|max:2048',
+            'cancel_url' => 'nullable|url|max:2048',
         ]);
 
         if ($validator->fails()) {
-            return response()->json(['message' => 'Validation failed', 'errors' => $validator->errors()], 422);
+            return response()->json(['success' => false, 'message' => 'Validation failed', 'errors' => $validator->errors()], 422);
         }
 
-        $HiringRequest = HiringRequest::find($id);
-
-        if (!$HiringRequest) {
-            return response()->json(['message' => 'HiringRequest not found'], 404);
+        $hiringRequest = HiringRequest::find($id);
+        if (!$hiringRequest) {
+            return response()->json(['success' => false, 'message' => 'HiringRequest not found'], 404);
+        }
+        if (in_array($hiringRequest->status, ['completed', 'canceled', 'cancelled'], true)) {
+            return response()->json(['success' => false, 'message' => 'This hiring request is closed.'], 422);
         }
 
-        // Update HiringRequest details
-        $HiringRequest->update([
-            'area' => $request->area,
-            'name' => $request->name,
-            'email' => $request->email,
-            'phone' => $request->phone,
-            'how_did_you_hear' => $request->how_did_you_hear,
-            'event_date' => $request->event_date,
-            'start_time' => $request->start_time,
-            'number_of_guests' => $request->number_of_guests,
-            'event_location' => $request->event_location,
-            'event_details' => $request->event_details,
-            'type_of_hiring' => $request->type_of_hiring,
-            'budget' => $request->budget,
-            'status' => 'confirmed',
-            'categories' => json_encode($request->categories), // Store categories as JSON
-        ]);
+        $secret = config('services.stripe.secret');
+        if (!$secret) {
+            // Check before mutating: previously the request was left
+            // 'confirmed' (unpaid) when Stripe was unconfigured.
+            return response()->json(['success' => false, 'message' => 'Payment is not configured.'], 503);
+        }
 
-        // Stripe Integration - Set your secret key
-        Stripe::setApiKey(env('STRIPE_SECRET'));
+        // Only fields actually sent are updated — no null overwrite (#26).
+        // Status stays as-is until the webhook confirms payment; setting
+        // 'confirmed' here marked unpaid quotes as confirmed.
+        $data = array_filter($validator->validated(), fn ($v) => $v !== null);
+        unset($data['success_url'], $data['cancel_url']);
+        if (array_key_exists('categories', $data)) {
+            $data['categories'] = $data['categories'];
+        }
+        $hiringRequest->update($data);
+        Stripe::setApiKey($secret);
 
-        // Create a Stripe Checkout Session
-        $session = Session::create([
-            'payment_method_types' => ['card', 'amazon_pay', 'us_bank_account'],
-            'line_items' => [
-                [
+        $successUrl = safeReturnUrl($request->input('success_url'), '/payment/success');
+        $cancelUrl = safeReturnUrl($request->input('cancel_url'), '/payment/cancel');
+
+        try {
+            $session = Session::create([
+                'payment_method_types' => ['card'],
+                'line_items' => [[
                     'price_data' => [
-                        'currency' => 'usd',  // You can change to your desired currency
-                        'product_data' => [
-                            'name' => 'Event Budget: ' . $HiringRequest->name,
-                        ],
-                        'unit_amount' => $HiringRequest->budget * 100, // Stripe requires the amount in cents
+                        'currency' => 'usd',
+                        'product_data' => ['name' => 'Hiring Request #' . $hiringRequest->id],
+                        'unit_amount' => (int) round(((float) $hiringRequest->budget) * 100),
                     ],
                     'quantity' => 1,
+                ]],
+                'mode' => 'payment',
+                'success_url' => $successUrl . (str_contains($successUrl, '?') ? '&' : '?') . 'session_id={CHECKOUT_SESSION_ID}',
+                'cancel_url' => $cancelUrl,
+                'metadata' => [
+                    'payable_type' => 'App\\Models\\HiringRequest',
+                    'payable_id' => (string) $hiringRequest->id,
+                    'user_id' => (string) $hiringRequest->user_id,
                 ],
-            ],
-            'mode' => 'payment',
+            ]);
+        } catch (\Throwable $e) {
+            Log::error('Confirm quote Stripe session failed: ' . $e->getMessage());
+            return response()->json(['success' => false, 'message' => 'Payment link could not be created.'], 502);
+        }
 
-
-            'success_url' => $request->success_url . '?session_id={CHECKOUT_SESSION_ID}',
-            'cancel_url' => $request->success_url,
-
-
+        // Payment record so the webhook can reconcile (#26).
+        \App\Models\Payment::create([
+            'user_id' => $hiringRequest->user_id,
+            'gateway' => 'stripe',
+            'amount' => round((float) $hiringRequest->budget, 2),
+            'currency' => 'USD',
+            'status' => 'pending',
+            'session_id' => $session->id,
+            'payable_type' => 'App\\Models\\HiringRequest',
+            'payable_id' => $hiringRequest->id,
         ]);
 
-        // Send email with Stripe payment link to the HiringRequest email
-        Mail::to($HiringRequest->email)->send(new HiringRequestPaymentMail($HiringRequest, $session->url));
+        try {
+            Mail::to($hiringRequest->email)->send(new HiringRequestPaymentMail($hiringRequest, $session->url));
+        } catch (\Throwable $e) {
+            Log::warning('Confirm quote mail failed: ' . $e->getMessage());
+        }
 
-        return response()->json(['message' => 'HiringRequest confirmed successfully! A payment link has been sent to your email.', 'request_quote' => $HiringRequest]);
+        return response()->json([
+            'success' => true,
+            'message' => 'HiringRequest confirmed successfully! A payment link has been sent to your email.',
+            'request_quote' => $hiringRequest->fresh(),
+            'payment_url' => $session->url,
+        ]);
     }
-
-
-
-
-
 }

@@ -15,9 +15,21 @@ class EmployerController extends Controller
             'per_page' => 'nullable|integer|min:1',
         ]);
 
-        $perPage = $request->input('per_page', 10);
+        $perPage = clampedPerPage($request->input('per_page'), 10);
 
-        $employers = Employer::with('user')->latest()->paginate($perPage);
+        $query = Employer::with('user')->latest();
+        if ($request->filled('search')) {
+            $term = '%' . escapeLike((string) $request->input('search')) . '%';
+            $query->where(function ($q) use ($term) {
+                $q->where('company_name', 'like', $term)
+                  ->orWhere('industry', 'like', $term)
+                  ->orWhere('business_location', 'like', $term)
+                  ->orWhereHas('user', function ($u) use ($term) {
+                      $u->where('name', 'like', $term)->orWhere('email', 'like', $term)->orWhere('phone_number', 'like', $term);
+                  });
+            });
+        }
+        $employers = $query->paginate($perPage);
 
         return response()->json($employers, 200);
     }
@@ -34,7 +46,7 @@ class EmployerController extends Controller
     public function store(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'user_id' => 'required|exists:users,id',
+            'user_id' => 'required|exists:users,id|unique:employers,user_id',
             'company_name' => 'required|string',
             'industry' => 'nullable|string',
             'website' => 'nullable|url',
@@ -42,7 +54,7 @@ class EmployerController extends Controller
             'business_location' => 'nullable|string',
             'years_in_operation' => 'nullable|integer',
             'company_description' => 'nullable|string',
-            'social_links' => 'nullable|json',
+            'social_links' => 'nullable',
             'designation' => 'nullable|string',
             'bio' => 'nullable|string',
             'preferred_contact_time' => 'nullable|string',
@@ -55,13 +67,18 @@ class EmployerController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        $data = $request->except('profile_picture');
-
-        if ($request->hasFile('profile_picture')) {
-            $data['profile_picture'] = $request->file('profile_picture')->store('employer_pictures', 'public');
+        $data = $validator->validated();
+        unset($data['profile_picture']);
+        if (isset($data['social_links']) && is_string($data['social_links'])) {
+            $decoded = json_decode($data['social_links'], true);
+            $data['social_links'] = is_array($decoded) ? $decoded : array_filter(array_map('trim', explode(',', $data['social_links'])));
         }
 
         $employer = Employer::create($data);
+
+        if ($request->hasFile('profile_picture') && $employer->user) {
+            $employer->user->saveProfilePicture($request->file('profile_picture'));
+        }
 
         return response()->json([
             'message' => 'Employer created successfully.',
@@ -92,7 +109,7 @@ class EmployerController extends Controller
             'business_location' => 'nullable|string',
             'years_in_operation' => 'nullable|integer',
             'company_description' => 'nullable|string',
-            'social_links' => 'nullable|string', // Changed from json to string for comma-separated
+            'social_links' => 'nullable',
             'designation' => 'nullable|string',
             'bio' => 'nullable|string',
             'preferred_contact_time' => 'nullable|string',
@@ -105,21 +122,25 @@ class EmployerController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        // Separate user and employer data
-        $userData = $request->only(['name', 'country', 'state', 'city', 'region', 'street_address', 'zip_code']);
-        $employerData = $request->except(['name', 'country', 'state', 'city', 'region', 'street_address', 'zip_code', 'profile_picture']);
-
-        // Handle profile picture
-        if ($request->hasFile('profile_picture')) {
-            $employerData['profile_picture'] = $request->file('profile_picture')->store('employer_pictures', 'public');
+        $validated = $validator->validated();
+        $userData = array_filter(array_intersect_key($validated, array_flip(['name', 'country', 'state', 'city', 'region', 'street_address', 'zip_code'])), fn ($v) => $v !== null);
+        $employerData = array_filter(array_diff_key($validated, array_flip(['name', 'country', 'state', 'city', 'region', 'street_address', 'zip_code', 'profile_picture'])), fn ($v) => $v !== null);
+        if (isset($employerData['social_links']) && is_string($employerData['social_links'])) {
+            $decoded = json_decode($employerData['social_links'], true);
+            $employerData['social_links'] = is_array($decoded) ? $decoded : array_filter(array_map('trim', explode(',', $employerData['social_links'])));
         }
 
-        // Update employer
-        $employer->update($employerData);
+        \Illuminate\Support\Facades\DB::transaction(function () use ($employer, $employerData, $userData) {
+            if ($employerData) {
+                $employer->update($employerData);
+            }
+            if ($employer->user && $userData) {
+                $employer->user->update($userData);
+            }
+        });
 
-        // Update associated user
-        if ($employer->user) {
-            $employer->user->update($userData);
+        if ($request->hasFile('profile_picture') && $employer->user) {
+            $employer->user->saveProfilePicture($request->file('profile_picture'));
         }
 
         return response()->json([
@@ -134,15 +155,11 @@ class EmployerController extends Controller
     {
         $employer = Employer::findOrFail($id);
 
-        // Delete associated user if exists
-        if ($employer->user) {
-            $employer->user->delete();
-        }
-
         $employer->delete();
 
         return response()->json([
-            'message' => 'Employer and associated user deleted successfully.'
+            'success' => true,
+            'message' => 'Employer profile deleted successfully.'
         ]);
     }
 }

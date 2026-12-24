@@ -58,8 +58,8 @@ class AdminSocialMediaLinkController extends Controller
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|unique:social_media_links,name',
             'url' => 'required|url',
-            'icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,svg|max:2048',
-            'hover_icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,svg|max:2048',
+            'icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,webp|max:2048',
+            'hover_icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,webp|max:2048',
             'index_no' => 'nullable|integer',
             'status' => 'required|boolean',
         ]);
@@ -68,8 +68,7 @@ class AdminSocialMediaLinkController extends Controller
             return response()->json($validator->errors(), 422);
         }
 
-        // Prepare data
-        $data = $request->all();
+        $data = $validator->validated();
 
         // Assign the next available index_no if it's not provided
         if ($request->index_no === null) {
@@ -77,13 +76,15 @@ class AdminSocialMediaLinkController extends Controller
             $data['index_no'] = $maxIndex + 1;
         }
 
-        $name = $request->name;
-        // Handle file uploads
         if ($request->hasFile('icon')) {
-            $data['icon'] = uploadFileToS3($request->file('icon'), "SocialMediaLink/$name/icon");
+            $data['icon'] = uploadFileToS3($request->file('icon'), 'SocialMediaLink/icon');
+        } else {
+            unset($data['icon']);
         }
         if ($request->hasFile('hover_icon')) {
-            $data['hover_icon'] = uploadFileToS3($request->file('hover_icon'), "SocialMediaLink/$name/hover_icon");
+            $data['hover_icon'] = uploadFileToS3($request->file('hover_icon'), 'SocialMediaLink/hover_icon');
+        } else {
+            unset($data['hover_icon']);
         }
 
         // Create the social media link
@@ -105,8 +106,8 @@ class AdminSocialMediaLinkController extends Controller
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|unique:social_media_links,name,' . $id,
             'url' => 'required|url',
-            'icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,svg|max:2048',
-            'hover_icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,svg|max:2048',
+            'icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,webp|max:2048',
+            'hover_icon' => 'nullable|image|mimes:jpg,png,jpeg,gif,webp|max:2048',
             'index_no' => 'nullable|integer',
             'status' => 'nullable|boolean',
         ]);
@@ -122,8 +123,7 @@ class AdminSocialMediaLinkController extends Controller
             return response()->json(['message' => 'Link not found'], 404);
         }
 
-        // Prepare data
-        $data = $request->all();
+        $data = $validator->validated();
 
         // Assign the next available index_no if it's not provided
         if ($request->index_no === null) {
@@ -131,13 +131,15 @@ class AdminSocialMediaLinkController extends Controller
             $data['index_no'] = $maxIndex + 1;
         }
 
-        $name = $request->name;
-        // Handle file uploads
         if ($request->hasFile('icon')) {
-            $data['icon'] = uploadFileToS3($request->file('icon'), "SocialMediaLink/$name/icon");
+            $data['icon'] = uploadFileToS3($request->file('icon'), 'SocialMediaLink/icon');
+        } else {
+            unset($data['icon']);
         }
         if ($request->hasFile('hover_icon')) {
-            $data['hover_icon'] = uploadFileToS3($request->file('hover_icon'), "SocialMediaLink/$name/hover_icon");
+            $data['hover_icon'] = uploadFileToS3($request->file('hover_icon'), 'SocialMediaLink/hover_icon');
+        } else {
+            unset($data['hover_icon']);
         }
 
         $link->update($data);
@@ -223,4 +225,15 @@ class AdminSocialMediaLinkController extends Controller
         }
     }
 
+
+    /** Delete a social media link (route existed, method was missing -> 500). */
+    public function destroy($id)
+    {
+        $link = SocialMediaLink::find($id);
+        if (!$link) {
+            return response()->json(['message' => 'Link not found'], 404);
+        }
+        $link->delete();
+        return response()->json(['success' => true, 'message' => 'Link deleted successfully.']);
+    }
 }

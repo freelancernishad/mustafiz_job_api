@@ -11,16 +11,21 @@ class GlobalPostJobController extends Controller
     // Global list with filtering
     public function index(Request $request)
     {
-        $query = PostJob::query()->where('status', 'open'); // Only publicly open jobs
+        $query = PostJob::query()->withCount('jobApplications')->where('status', 'open');
 
-        // Filter by job title
-        if ($request->filled('title')) {
-            $query->where('title', 'like', '%' . $request->title . '%');
+        $search = $request->input('q') ?: $request->input('search') ?: $request->input('title');
+        if ($search) {
+            $term = '%' . escapeLike((string) $search) . '%';
+            $query->where(function ($q) use ($term) {
+                $q->where('title', 'like', $term)
+                  ->orWhere('category', 'like', $term)
+                  ->orWhere('location', 'like', $term);
+            });
         }
 
         // Filter by location
         if ($request->filled('location')) {
-            $query->where('location', 'like', '%' . $request->location . '%');
+            $query->where('location', 'like', '%' . escapeLike((string) $request->location) . '%');
         }
 
         // Filter by multiple categories (supports both array and comma-separated string)
@@ -38,7 +43,7 @@ class GlobalPostJobController extends Controller
                             continue;
                         }
                         $q->orWhere('category', $trimmed)
-                          ->orWhere('category', 'like', '%' . $trimmed . '%');
+                          ->orWhere('category', 'like', '%' . escapeLike($trimmed) . '%');
                     }
                 });
             }
@@ -58,7 +63,7 @@ class GlobalPostJobController extends Controller
 
         // Filter by experience
         if ($request->filled('experience')) {
-            $query->where('experience', 'like', '%' . $request->experience . '%');
+            $query->where('experience', 'like', '%' . escapeLike((string) $request->experience) . '%');
         }
 
         // Salary range
@@ -87,10 +92,7 @@ class GlobalPostJobController extends Controller
                 break;
         }
 
-        $perPage = (int) $request->input('per_page', 10);
-        if ($perPage < 1 || $perPage > 100) {
-            $perPage = 10;
-        }
+$perPage = clampedPerPage($request->input('per_page'), 10);
 
         return response()->json(
             $query->paginate($perPage)
@@ -100,7 +102,7 @@ class GlobalPostJobController extends Controller
     // Global single view
     public function show($id)
     {
-        $job = PostJob::where('id', $id)
+        $job = PostJob::withCount('jobApplications')->where('id', $id)
             ->where('status', 'open') // Ensure only open jobs are shown
             ->firstOrFail();
 
