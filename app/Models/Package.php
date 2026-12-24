@@ -11,7 +11,8 @@ class Package extends Model
     // Accessor to get features as an array
     public function getFeaturesAttribute($value)
     {
-        return json_decode($value, true);
+        // Decoding null leaves a JSON error behind that breaks the response.
+        return is_string($value) && $value !== '' ? (json_decode($value, true) ?? []) : [];
     }
 
     // Mutator to set features as JSON

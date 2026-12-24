@@ -33,7 +33,7 @@ class AllowedOriginController extends Controller
     {
         // Validate the incoming request data
         $request->validate([
-            'origin_url' => ['required', 'url', 'unique:allowed_origins,origin_url', $this->originRule()],
+            'origin_url' => ['bail', 'required', 'string', 'url', 'unique:allowed_origins,origin_url', $this->originRule()],
         ]);
 
         $origin = AllowedOrigin::create([
@@ -55,7 +55,7 @@ class AllowedOriginController extends Controller
     {
         // Validate the incoming request data
         $request->validate([
-            'origin_url' => ['required', 'url', 'unique:allowed_origins,origin_url,' . $id, $this->originRule()],
+            'origin_url' => ['bail', 'required', 'string', 'url', 'unique:allowed_origins,origin_url,' . $id, $this->originRule()],
         ]);
 
         // Find the allowed origin by ID

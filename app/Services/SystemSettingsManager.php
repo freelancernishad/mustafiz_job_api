@@ -79,7 +79,9 @@ class SystemSettingsManager
         if (!SystemSetting::isAllowed($key)) {
             return null;
         }
-        $value = env($key);
+        // With `php artisan config:cache` .env is not loaded, so env() is empty
+        // and every .env value would be lost. The cached copy is used instead.
+        $value = app()->configurationIsCached() ? config("managed_settings.$key") : env($key);
         if ($value === null || $value === '') {
             return null;
         }

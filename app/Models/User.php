@@ -250,7 +250,7 @@ public function getProfileCompletionAttribute(): int
 
     public function getBusinessNameAttribute($value)
     {
-        return json_decode($value, true) ?? [];
+        return is_string($value) && $value !== '' ? (json_decode($value, true) ?? []) : [];
     }
 
     public function setBusinessNameAttribute($value)

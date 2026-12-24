@@ -216,7 +216,8 @@ class DeepAuditTest extends TestCase
             'password_confirmation' => 'password123', 'active_profile' => 'JobSeeker'];
         $this->postJson('/api/auth/user/register', $payload)->assertStatus(201);
         $payload['email'] = 'case@mustafiz.org';
-        $this->postJson('/api/auth/user/register', $payload)->assertStatus(409);
+        // Same answer as a first sign-up (no account enumeration), no second row.
+        $this->postJson('/api/auth/user/register', $payload)->assertStatus(201);
         $this->assertDatabaseCount('users', 1);
         // Login lookup is case-insensitive too (after verification).
         User::query()->update(['email_verified_at' => now()]);
@@ -260,7 +261,7 @@ class DeepAuditTest extends TestCase
         $this->postJson('/api/auth/user/verify-otp', ['email' => $user->email, 'otp' => '123456'])->assertStatus(200);
         // Replay after verification must not mint another token.
         $res = $this->postJson('/api/auth/user/verify-otp', ['email' => $user->email, 'otp' => '123456']);
-        $res->assertStatus(409);
+        $res->assertStatus(400);
         $this->assertStringNotContainsString('"token":"', $res->getContent());
     }
 
@@ -641,7 +642,8 @@ class DeepAuditTest extends TestCase
         [$user, $profile] = $this->seeker();
         $cat = $this->category(['name' => 'Kitchen']);
         $job = $this->job(['category' => 'Kitchen']);
-        $this->as($user)->postJson('/api/user/apply/jobs', ['post_job_id' => $job->id])->assertStatus(200);
+        $this->as($user)->postJson('/api/user/apply/jobs', ['post_job_id' => $job->id, 'date_of_birth' => '1995-05-05'])->assertStatus(200);
+        $this->assertStringStartsWith('1995-05-05', (string) AppliedJob::first()->date_of_birth);
         $this->as($user)->postJson('/api/user/apply/jobs', ['post_job_id' => $job->id])->assertStatus(403);
         $this->assertSame(1, AppliedJob::count());
         $closed = $this->job(['status' => 'closed']);

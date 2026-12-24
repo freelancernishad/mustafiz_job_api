@@ -156,6 +156,8 @@ class ReviewController extends Controller
 
         $reviews = $user->jobSeeker->reviews()->latest()
             ->paginate(clampedPerPage($request->query('per_page'), 10));
+        // The reviewer's contact details are not for the reviewed person.
+        $reviews->getCollection()->makeHidden(['reviewer_email', 'reviewer_phone', 'reviewer_id']);
 
         return response()->json([
             'success' => true,

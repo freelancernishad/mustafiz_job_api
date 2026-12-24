@@ -25,7 +25,7 @@ class AdminPackageAddonController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'addon_name' => 'required|string|unique:package_addons,addon_name',
-            'price' => 'required|numeric|min:0',
+            'price' => 'required|numeric|min:0|max:99999999',
         ]);
 
         if ($validator->fails()) {
@@ -67,7 +67,7 @@ class AdminPackageAddonController extends Controller
 
         $validator = Validator::make($request->all(), [
             'addon_name' => 'sometimes|string|unique:package_addons,addon_name,' . $id,
-            'price' => 'sometimes|numeric|min:0',
+            'price' => 'sometimes|numeric|min:0|max:99999999',
         ]);
 
         if ($validator->fails()) {

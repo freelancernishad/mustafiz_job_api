@@ -224,7 +224,7 @@ class JobSeekerController extends Controller
 
         // Stored value may be a full S3 URL or a storage path; download
         // through the disk either way (#18).
-        $path = $jobSeeker->resume;
+        $path = (string) $jobSeeker->getRawOriginal('resume');
         $base = config('filesystems.disks.s3.url') ?: config('filesystems.disks.s3.file_load_base');
         if ($base && str_starts_with($path, rtrim($base, '/') . '/')) {
             $path = substr($path, strlen(rtrim($base, '/')) + 1);

@@ -241,7 +241,7 @@ public function show($id)
             'job_seekers.*.id' => 'required|distinct|exists:job_seekers,id',
             'job_seekers.*.hourly_rate' => 'required|numeric|min:0.01|max:100000',
             'job_seekers.*.total_hours' => 'required|integer|min:1|max:100000',
-            'job_seekers.*.total_amount' => 'nullable|numeric|min:0',
+            'job_seekers.*.total_amount' => 'nullable|numeric|min:0|max:99999999',
             'job_seekers.*.job_application_id' => 'nullable|exists:applied_jobs,id',
         ]);
 

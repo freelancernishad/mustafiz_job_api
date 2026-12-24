@@ -36,6 +36,11 @@ return [
         'publishable' => env('STRIPE_PUBLISHABLE_KEY'),
     ],
 
+    'web_proxy' => [
+        // Shared only with the portal and dashboard servers.
+        'secret' => env('WEB_PROXY_SECRET'),
+    ],
+
     'google' => [
         'client_id' => env('GOOGLE_CLIENT_ID'),
     ],

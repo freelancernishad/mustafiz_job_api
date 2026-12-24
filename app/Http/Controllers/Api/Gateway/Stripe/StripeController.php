@@ -150,7 +150,12 @@ class StripeController extends Controller
         // Amount + payment status verification before activation (#16).
         $paidCents = (int) ($session->amount_total ?? 0);
         $expectedCents = (int) round(((float) $payment->amount) * 100);
-        if (($session->payment_status ?? null) !== 'paid' && $session->mode !== 'subscription') {
+        // Subscriptions too: an unpaid one is activated later by
+        // invoice.payment_succeeded, once the money has really arrived.
+        $payStatus = $session->payment_status ?? null;
+        $isPaid = $payStatus === 'paid'
+            || ($session->mode === 'subscription' && $payStatus === 'no_payment_required');
+        if (!$isPaid) {
             Log::warning('Stripe checkout session not paid; not activating.', ['payment_id' => $payment->id]);
             return;
         }
@@ -206,7 +211,9 @@ class StripeController extends Controller
             $payment->update([
                 'status' => 'completed',
                 'paid_at' => now(),
-                'transaction_id' => $session->payment_intent ?? $payment->transaction_id,
+                // Subscription sessions have no payment_intent; keep the invoice
+                // id so the matching invoice event is recognised.
+                'transaction_id' => $session->payment_intent ?? $session->invoice ?? $payment->transaction_id,
             ]);
 
             $this->recordCouponUsage($payment);
@@ -249,6 +256,7 @@ class StripeController extends Controller
             return;
         }
 
+        $transactionId = $invoice->payment_intent ?? $invoice->id;
         $userPackage = UserPackage::where('stripe_subscription_id', $invoice->subscription)->first();
 
         if (!$userPackage) {
@@ -283,27 +291,40 @@ class StripeController extends Controller
                 ->latest()
                 ->first();
             if ($pending) {
-                $pending->update(['status' => 'completed', 'paid_at' => now(), 'user_package_id' => $userPackage->id]);
+                $pending->update(['status' => 'completed', 'paid_at' => now(), 'user_package_id' => $userPackage->id,
+                    'transaction_id' => $transactionId]);
                 $this->recordCouponUsage($pending);
                 return; // the pending payment row already records this charge
             }
         }
 
-        $transactionId = $invoice->payment_intent ?? $invoice->id;
-        if (!Payment::where('transaction_id', $transactionId)->where('status', 'completed')->exists()) {
-        Payment::create([
-            'user_id' => $userPackage->user_id,
-            'gateway' => 'stripe',
-            'amount' => ($invoice->amount_paid ?? 0) / 100,
-            'currency' => strtoupper((string) ($invoice->currency ?? 'usd')),
-            'status' => 'completed',
-            'paid_at' => now(),
-            'transaction_id' => $transactionId,
-            'payable_type' => 'App\\Models\\Package',
-            'payable_id' => $userPackage->package_id,
-            'user_package_id' => $userPackage->id,
-            'business_name' => $userPackage->business_name,
-        ]);
+        // The checkout event already recorded the first charge, possibly under
+        // the invoice id or a locally generated id: never count it twice.
+        $recorded = Payment::whereIn('transaction_id', array_filter([$transactionId, $invoice->id ?? null]))
+            ->where('status', 'completed')->first();
+        if (!$recorded && ($invoice->billing_reason ?? null) === 'subscription_create') {
+            $recorded = Payment::where('user_package_id', $userPackage->id)
+                ->where('status', 'completed')->whereNotNull('session_id')
+                ->where('transaction_id', 'not like', 'pi\_%')
+                ->where('transaction_id', 'not like', 'in\_%')
+                ->latest('id')->first();
+        }
+        if ($recorded) {
+            $recorded->update(['transaction_id' => $transactionId]);
+        } else {
+            Payment::create([
+                'user_id' => $userPackage->user_id,
+                'gateway' => 'stripe',
+                'amount' => ($invoice->amount_paid ?? 0) / 100,
+                'currency' => strtoupper((string) ($invoice->currency ?? 'usd')),
+                'status' => 'completed',
+                'paid_at' => now(),
+                'transaction_id' => $transactionId,
+                'payable_type' => 'App\\Models\\Package',
+                'payable_id' => $userPackage->package_id,
+                'user_package_id' => $userPackage->id,
+                'business_name' => $userPackage->business_name,
+            ]);
         }
 
         $periodEnd = $invoice->lines->data[0]->period->end ?? null;

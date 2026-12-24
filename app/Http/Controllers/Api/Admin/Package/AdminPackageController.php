@@ -50,7 +50,7 @@ class AdminPackageController extends Controller
         $rules =  [
             'name' => 'required|string|max:255',
             'description' => 'required|string',
-            'price' => 'required|numeric|min:0',
+            'price' => 'required|numeric|min:0|max:99999999',
             'duration_days' => 'nullable|integer|min:1',
             'features' => 'required|array|max:100',
             'type' => 'nullable|in:public,private',
@@ -102,7 +102,7 @@ class AdminPackageController extends Controller
         $rules = [
             'name' => 'nullable|string|max:255',
             'description' => 'nullable|string',
-            'price' => 'nullable|numeric|min:0',
+            'price' => 'nullable|numeric|min:0|max:99999999',
             'duration_days' => 'nullable|integer|min:1',
             'features' => 'nullable|array|max:100',
             'type' => 'nullable|in:public,private',

@@ -11,11 +11,11 @@ use Illuminate\Support\Facades\Auth;
 class JobApplicationController extends Controller
 {
     /**
-     * Build base query for hiring_request_apply type.
+     * Job applications of either kind; waiting-list entries have their own controller.
      */
     private function hiringRequestQuery()
     {
-        return AppliedJob::where('job_type', 'hiring_request_apply');
+        return AppliedJob::whereIn('job_type', ['hiring_request_apply', 'regular_job_apply']);
     }
 
     /**
@@ -67,6 +67,8 @@ class JobApplicationController extends Controller
         // list can exclude waiting-list entries (allowlisted values only).
         if (in_array($request->input('job_type'), ['waiting_list', 'hiring_request_apply', 'regular_job_apply'], true)) {
             $query->where('job_type', $request->input('job_type'));
+        } else {
+            $query->where('job_type', '!=', 'waiting_list');
         }
         if (in_array($request->input('status'), ['pending', 'approved', 'rejected'], true)) {
             $query->where('status', $request->input('status'));
@@ -119,7 +121,7 @@ class JobApplicationController extends Controller
         $appliedJob->category = $request->category ?? $appliedJob->category;
 
         if ($request->hasFile('interest_file')) {
-            $appliedJob->interest_file = $request->file('interest_file')->store('interest_files');
+            $appliedJob->interest_file = uploadFileToS3($request->file('interest_file'), 'interest_files/' . $appliedJob->job_seeker_id);
         }
 
         $appliedJob->save();

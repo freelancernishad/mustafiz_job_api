@@ -84,10 +84,15 @@ class JobApplicationController extends Controller
         return response()->json(['status' => false, 'message' => 'Job category is not available.'], 422);
     }
 
+    // Files first: a failed upload must not leave a half-saved entry behind.
+    $interestFile = $request->hasFile('interest_file')
+        ? uploadFileToS3($request->file('interest_file'), 'interest_files/' . $jobSeeker->id)
+        : null;
+
     // Store the applied job data using data from the user
     $Waiting_list = AppliedJob::create([
         'name' => $user->name,
-        'phone' => $user->jobSeeker->phone ?? null,
+        'phone' => $user->jobSeeker->phone_number ?? null,
         'email' => $user->email,
         'date_of_birth' => $user->jobSeeker->date_of_birth ?? null,
         'country' => $user->country,
@@ -99,13 +104,9 @@ class JobApplicationController extends Controller
         'job_category_id' => $jobCategory->id,
         'job_seeker_id' => $jobSeeker->id,
         'certificate' => $request->certificate,
+        'interest_file' => $interestFile,
         'job_type' => 'waiting_list', // Set job_type to 'waiting_list'
     ]);
-
-    // Handle the interest file upload
-    if ($request->hasFile('interest_file')) {
-        $Waiting_list->saveInterestFile($request->file('interest_file'));
-    }
 
     // Send confirmation email to seeker + notification to admin
     $statesText = is_array($request->area) ? implode(', ', $request->area) : (string) $request->area;
@@ -373,11 +374,21 @@ class JobApplicationController extends Controller
             }
         }
 
+        // Files first: a failed upload must not leave an application without its
+        // resume, which the applicant could then not send again.
+        $interestFile = $request->hasFile('interest_file')
+            ? uploadFileToS3($request->file('interest_file'), 'interest_files/' . $jobSeeker->id)
+            : null;
+        $resumePath = $request->hasFile('resume')
+            ? uploadFileToS3($request->file('resume'), 'resumes/' . $jobSeeker->id)
+            : ($jobSeeker->resume ?: null);
+
         // === STEP 3: Create AppliedJob ===
         $appliedJob = AppliedJob::create([
             'name' => $user->name,
             'phone' => $jobSeeker->phone_number,
             'email' => $user->email,
+            'date_of_birth' => $request->date_of_birth,
             'country' => $user->country,
             'city' => $user->city,
             'post_code' => $user->zip_code,
@@ -395,23 +406,10 @@ class JobApplicationController extends Controller
             'preferred_contact_method' => $request->preferred_contact_method,
             'on_call_status' => $request->on_call_status,
             'certificate' => $request->certificate,
+            'interest_file' => $interestFile,
+            'resume' => $resumePath,
             'job_type' => 'hiring_request_apply', // Set job_type to 'hiring_request_apply'
         ]);
-
-        // Save interest file if present
-        if ($request->hasFile('interest_file')) {
-            $appliedJob->saveInterestFile($request->file('interest_file'));
-        }
-
-        // Save resume file if present; otherwise fall back to profile resume.
-        if ($request->hasFile('resume')) {
-            $resumePath = uploadFileToS3($request->file('resume'), 'resumes/' . $jobSeeker->id);
-            $appliedJob->resume = $resumePath;
-            $appliedJob->save();
-        } elseif (!empty($jobSeeker->resume)) {
-            $appliedJob->resume = $jobSeeker->resume;
-            $appliedJob->save();
-        }
 
         // Send application confirmation to seeker + notification to admin
         $jobTitle = $postJobId ? (PostJob::find($postJobId)?->title ?? $category) : $category;

@@ -90,7 +90,7 @@ class WaitingListController extends Controller
         $appliedJob->category = $request->category ?? $appliedJob->category;
 
         if ($request->hasFile('interest_file')) {
-            $appliedJob->interest_file = $request->file('interest_file')->store('interest_files');
+            $appliedJob->interest_file = uploadFileToS3($request->file('interest_file'), 'interest_files/' . $appliedJob->job_seeker_id);
         }
 
         $appliedJob->save();

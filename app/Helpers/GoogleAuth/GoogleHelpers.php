@@ -79,7 +79,15 @@ function handleGoogleAuth(Request $request)
             $user->email_verified_at = now();
             $user->save();
         } elseif (!$user->email_verified_at) {
-            $user->forceFill(['email_verified_at' => now(), 'otp' => null, 'otp_expires_at' => null])->save();
+            // Nobody proved ownership of this address before now, so a password
+            // set earlier may belong to someone else: drop it and old sessions.
+            $user->forceFill([
+                'email_verified_at' => now(),
+                'password' => Hash::make(Str::random(40)),
+                'tokens_valid_after' => now()->addSecond(),
+                'otp' => null,
+                'otp_expires_at' => null,
+            ])->save();
         }
 
         // Ensure the profile row for the account's active profile exists.
@@ -112,5 +120,34 @@ function handleGoogleAuth(Request $request)
             'success' => false,
             'message' => 'An error occurred during authentication.',
         ], 500);
+    }
+}
+
+/**
+ * Lower-cased, verified email behind a Google access token issued for this
+ * app, or null. Used to confirm identity when the user has no password.
+ */
+function googleVerifiedEmail(string $accessToken): ?string
+{
+    $clientId = (string) config('services.google.client_id');
+    if ($clientId === '' || $accessToken === '') {
+        return null;
+    }
+
+    try {
+        $info = Http::withToken($accessToken)->acceptJson()->get('https://oauth2.googleapis.com/tokeninfo');
+        $audience = (string) ($info['audience'] ?? $info['aud'] ?? $info['issued_to'] ?? '');
+        if ($info->failed() || !hash_equals($clientId, $audience)) {
+            return null;
+        }
+        $profile = Http::withToken($accessToken)->acceptJson()->get('https://www.googleapis.com/oauth2/v3/userinfo');
+        $verified = $profile['email_verified'] ?? $info['email_verified'] ?? false;
+        if ($profile->failed() || empty($profile['email']) || !($verified === true || $verified === 'true')) {
+            return null;
+        }
+        return strtolower(trim((string) $profile['email']));
+    } catch (\Throwable $e) {
+        Log::warning('Google identity check failed: ' . $e->getMessage());
+        return null;
     }
 }

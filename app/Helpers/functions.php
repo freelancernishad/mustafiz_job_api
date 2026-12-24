@@ -187,6 +187,25 @@ function sanitizeHtml(?string $html): ?string
 }
 
 /**
+ * Failed attempts per account, whatever address they come from: 20 failures
+ * in 15 minutes pause that account's sign-in (or code check).
+ */
+function accountAttemptKey(string $action, string $account): string
+{
+    return 'account-attempts:' . $action . ':' . sha1($account);
+}
+
+function accountLocked(string $action, string $account): bool
+{
+    return \Illuminate\Support\Facades\RateLimiter::tooManyAttempts(accountAttemptKey($action, $account), 20);
+}
+
+function recordAccountFailure(string $action, string $account): void
+{
+    \Illuminate\Support\Facades\RateLimiter::hit(accountAttemptKey($action, $account), 900);
+}
+
+/**
  * Issue a JWT whose iat is never before the account revocation point, so a
  * fresh login right after a password reset/change is not self-revoked.
  */

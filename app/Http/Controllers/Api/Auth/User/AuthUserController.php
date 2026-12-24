@@ -64,27 +64,50 @@ class AuthUserController extends Controller
             ], 422);
         }
 
-        $existingUser = User::where('email', $request->email)->first();
-
-        if ($existingUser) {
-            // Never issue a token here (#2 account takeover): the caller has
-            // not proved ownership of this email/password.
-            return response()->json([
-                'success' => false,
-                'message' => $existingUser->email_verified_at
-                    ? 'This email is already registered. Please log in.'
-                    : 'This email is already registered but not verified. Please verify your email with the OTP, or request a new one.',
+        // Same answer whether or not the email is known, so nobody can test
+        // which addresses have an account. The owner is told by email.
+        // Never issue a token here (#2 account takeover).
+        $answer = response()->json([
+            'success' => true,
+            'message' => 'Registration successful. Please verify your email with the OTP sent to you.',
+            'user' => [
+                'name' => $request->name,
                 'email' => $request->email,
-                'email_verified' => (bool) $existingUser->email_verified_at,
-            ], 409);
+                'phone_number' => null,
+                'email_verified' => false,
+                'active_profile' => $request->active_profile,
+            ],
+        ], 201);
+
+        $existingUser = User::where('email', $request->email)->first();
+        if ($existingUser && $existingUser->email_verified_at) {
+            Mail::to($existingUser->email)->send(new \App\Mail\MustafizNotificationMail(
+                'You already have a Mustafiz Foundation account',
+                'You already have an account',
+                [
+                    'Someone tried to sign up with this email address, but it already has an account.',
+                    'If this was you, please log in or use "Forgot password". Otherwise you can ignore this email.',
+                ],
+                'there',
+                [],
+                'Log in',
+                frontendUrl() . '/login'
+            ));
+            return $answer;
         }
 
         $otp = (string) random_int(100000, 999999);
 
-        $user = new User([
+        // An address that was never verified has no proven owner. If a second
+        // sign-up brings a different password, we cannot know which of the two
+        // belongs to the person who will read the code, so neither may open the
+        // account: it gets a random one and the owner picks a new password.
+        $passwordConflict = $existingUser && !Hash::check($request->password, $existingUser->password);
+        $user = $existingUser ?? new User();
+        $user->fill([
             'name' => $request->name,
             'email' => $request->email,
-            'password' => Hash::make($request->password),
+            'password' => Hash::make($passwordConflict ? Str::random(40) : $request->password),
             'active_profile' => $request->active_profile,
         ]);
         $user->otp = Hash::make($otp);
@@ -101,28 +124,29 @@ class AuthUserController extends Controller
         }
 
         Mail::to($user->email)->send(new OtpNotification($otp));
+        if ($passwordConflict) {
+            Mail::to($user->email)->send(new \App\Mail\MustafizNotificationMail(
+                'Please choose a new password',
+                'Please choose a new password',
+                [
+                    'Someone signed up with this email address more than once, using different passwords.',
+                    'For your safety none of those passwords will work. After you confirm the code we sent you, use "Forgot password" to choose a new one.',
+                ],
+                'there',
+                [],
+                'Choose a password',
+                frontendUrl() . '/forget-password'
+            ));
+        }
 
         // No usable token until the OTP is verified (#3). The verify-otp
         // endpoint (email + otp) returns the token.
-        return response()->json([
-            'success' => true,
-            'message' => 'Registration successful. Please verify your email with the OTP sent to you.',
-            'user' => [
-                'name' => $user->name,
-                'email' => $user->email,
-                'phone_number' => $user->phone_number,
-                'email_verified' => false,
-                'active_profile' => $user->active_profile,
-            ],
-        ], 201);
+        return $answer;
     }
 
     private function createJobSeekerProfile(User $user)
     {
-        JobSeeker::create([
-            'user_id' => $user->id,
-            'join_date' => now(),
-        ]);
+        JobSeeker::firstOrCreate(['user_id' => $user->id], ['join_date' => now()]);
     }
 
     private function createEmployerProfile(User $user)
@@ -151,9 +175,15 @@ class AuthUserController extends Controller
             return response()->json(['errors' => $validator->errors()], 422);
         }
 
-        $user = User::where('email', strtolower(trim((string) $request->email)))->first();
+        $email = strtolower(trim((string) $request->email));
+        if (accountLocked('user-login', $email)) {
+            return response()->json(['message' => 'Too many attempts. Please try again later.'], 429);
+        }
+
+        $user = User::where('email', $email)->first();
 
         if (!$user || !Hash::check($request->password, $user->password)) {
+            recordAccountFailure('user-login', $email);
             return response()->json(['message' => 'Invalid credentials'], 401);
         }
 
@@ -203,11 +233,12 @@ class AuthUserController extends Controller
      */
     public function verifyOtp(Request $request)
     {
-        $cleanedOtp = preg_replace('/\D+/', '', (string) $request->input('otp', ''));
+        $otpInput = $request->input('otp', '');
+        $cleanedOtp = is_scalar($otpInput) ? preg_replace('/\D+/', '', (string) $otpInput) : '';
 
         $validator = Validator::make(
             ['otp' => $cleanedOtp, 'email' => $request->input('email')],
-            ['otp' => 'required|digits:6', 'email' => 'nullable|email']
+            ['otp' => 'required|digits:6', 'email' => 'nullable|string|email']
         );
         if ($validator->fails()) {
             return response()->json([
@@ -221,6 +252,15 @@ class AuthUserController extends Controller
         // Legacy bearer-token identification is still accepted for this
         // endpoint only; the token is useless on protected routes (#3).
         $user = null;
+        $otpKey = strtolower(trim((string) $request->input('email', $request->ip())));
+        // Counts wrong codes per address, also across newly requested codes.
+        if (accountLocked('otp', $otpKey)) {
+            return response()->json(['success' => false, 'message' => 'Too many incorrect attempts. Please try again later.'], 429);
+        }
+        $refuse = function () use ($otpKey) {
+            recordAccountFailure('otp', $otpKey);
+            return response()->json(['success' => false, 'message' => 'Invalid or expired OTP. Please request a new one.'], 400);
+        };
         if ($request->filled('email')) {
             $user = User::where('email', strtolower(trim((string) $request->input('email'))))->first();
         } elseif ($request->bearerToken() && !tokenIsBlacklisted($request->bearerToken())) {
@@ -231,21 +271,17 @@ class AuthUserController extends Controller
             }
         }
 
-        if (!$user) {
-            return response()->json(['success' => false, 'message' => 'Invalid OTP.'], 400);
-        }
-
-        if ($user->email_verified_at) {
-            return response()->json(['success' => false, 'message' => 'Email is already verified. Please log in.'], 409);
+        if (!$user || $user->email_verified_at) {
+            return $refuse();
         }
 
         if (!$user->otp || !$user->otp_expires_at || Carbon::parse($user->otp_expires_at)->isPast()) {
-            return response()->json(['success' => false, 'message' => 'OTP has expired. Please request a new one.'], 400);
+            return $refuse();
         }
 
         if ((int) ($user->otp_attempts ?? 0) >= 5) {
             $user->forceFill(['otp' => null, 'otp_expires_at' => null])->save();
-            return response()->json(['success' => false, 'message' => 'Too many incorrect attempts. Please request a new OTP.'], 429);
+            return $refuse();
         }
 
         // Stored hashed (#11); legacy plaintext rows still compare safely.
@@ -258,7 +294,7 @@ class AuthUserController extends Controller
             if ((int) $user->otp_attempts >= 5) {
                 $user->forceFill(['otp' => null, 'otp_expires_at' => null])->save();
             }
-            return response()->json(['success' => false, 'message' => 'Invalid OTP.'], 400);
+            return $refuse();
         }
 
         $user->forceFill([
@@ -545,15 +581,22 @@ class AuthUserController extends Controller
     public function deleteAccount(Request $request)
     {
         $validator = Validator::make($request->all(), [
-            'password' => 'required|string',
+            'password' => 'required_without:access_token|nullable|string',
+            // People who only use Google have no password: a fresh Google
+            // sign-in with the same email confirms them instead.
+            'access_token' => 'required_without:password|nullable|string',
         ]);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);
         }
 
         $user = Auth::guard('user')->user();
-        if (!$user || !Hash::check($request->password, $user->password)) {
-            return response()->json(['success' => false, 'message' => 'Password is incorrect.'], 403);
+        $confirmed = $user && ($request->filled('password')
+            ? Hash::check($request->password, $user->password)
+            : googleVerifiedEmail((string) $request->access_token) === strtolower($user->email));
+        if (!$confirmed) {
+            return response()->json(['success' => false, 'message' => $request->filled('password')
+                ? 'Password is incorrect.' : 'Google sign-in does not match this account.'], 403);
         }
 
         $token = $request->bearerToken();

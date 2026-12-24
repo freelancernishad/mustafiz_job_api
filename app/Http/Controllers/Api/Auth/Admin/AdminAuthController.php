@@ -73,6 +73,10 @@ class AdminAuthController extends Controller
 
         $credentials = ['email' => strtolower(trim((string) $request->email)), 'password' => $request->password];
 
+        if (accountLocked('admin-login', $credentials['email'])) {
+            return response()->json(['message' => 'Too many attempts. Please try again later.'], 429);
+        }
+
         if (Auth::guard('admin')->attempt($credentials)) {
             $admin = Auth::guard('admin')->user();
 
@@ -97,6 +101,7 @@ class AdminAuthController extends Controller
             ], 200);
         }
 
+        recordAccountFailure('admin-login', $credentials['email']);
         return response()->json(['message' => 'Invalid credentials'], 401);
     }
 
@@ -210,7 +215,8 @@ class AdminAuthController extends Controller
             return response()->json(['message' => 'Token is invalid.'], 401);
         }
         try {
-            $admin = JWTAuth::setToken($token)->authenticate();
+            // The admin guard: JWTAuth's default guard looks ids up in users.
+            $admin = Auth::guard('admin')->setToken($token)->user();
             if ($admin && tokenIssuedBeforeRevocation($token, $admin)) {
                 return response()->json(['message' => 'Token has been revoked.'], 401);
             }

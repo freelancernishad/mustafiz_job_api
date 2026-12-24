@@ -53,10 +53,10 @@ class HiringRequestController extends Controller
 
             // For permanent hiring
             'expected_joining_date' => 'nullable|date',
-            'min_yearly_salary' => 'nullable|numeric|min:0',
+            'min_yearly_salary' => 'nullable|numeric|min:0|max:99999999',
             // Accept both spellings (#46/#60): DB column is mix_yearly_salary.
-            'mix_yearly_salary' => 'nullable|numeric|min:0|gte:min_yearly_salary',
-            'max_yearly_salary' => 'nullable|numeric|min:0|gte:min_yearly_salary',
+            'mix_yearly_salary' => 'nullable|numeric|min:0|max:99999999|gte:min_yearly_salary',
+            'max_yearly_salary' => 'nullable|numeric|min:0|max:99999999|gte:min_yearly_salary',
         ];
 
         $validator = Validator::make($request->all(), $rules);

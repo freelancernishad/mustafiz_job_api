@@ -175,7 +175,7 @@ class CouponController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'coupon_code' => 'required|string|max:100',
-            'order_total' => 'required|numeric|min:0',
+            'order_total' => 'required|numeric|min:0|max:99999999',
             'package_id' => 'nullable|integer|exists:packages,id',
         ]);
         if ($validator->fails()) {
@@ -203,7 +203,7 @@ class CouponController extends Controller
             'coupon_code' => 'required|string|max:100',
             'package_id' => 'nullable|integer|exists:packages,id',
             'item_id' => 'nullable|integer',
-            'product_amount' => 'required|numeric|min:0',
+            'product_amount' => 'required|numeric|min:0|max:99999999',
         ]);
         if ($validator->fails()) {
             return response()->json(['success' => false, 'message' => 'Validation failed.', 'errors' => $validator->errors()], 422);

@@ -57,19 +57,46 @@ class AppliedJob extends Model
         return $this->belongsTo(JobCategory::class, 'job_category_id');
     }
 
-    /**
-     * Save the interest file to a specific folder in S3.
-     */
-    public function saveInterestFile($file)
+    /** Personal files: signed on read (when private), plain path on write. */
+    public function getResumeAttribute($value)
     {
-        $folderPath = $this->job_seeker_id; // Use job_seeker_id as the folder name
-
-        $filePath = uploadFileToS3($file, 'interest_files/' . $folderPath); // Define the S3 directory with job_seeker_id
-        $this->interest_file = $filePath;
-        $this->save();
-
-        return $filePath;
+        return documentUrl($value);
     }
+
+    public function setResumeAttribute($value): void
+    {
+        $this->attributes['resume'] = documentForStorage($value);
+    }
+
+    public function getCertificateAttribute($value)
+    {
+        return $this->mapCertificateFiles(is_string($value) ? json_decode($value, true) : $value, 'documentUrl');
+    }
+
+    public function setCertificateAttribute($value): void
+    {
+        $value = $this->mapCertificateFiles($value, 'documentForStorage');
+        $this->attributes['certificate'] = $value === null ? null : json_encode($value);
+    }
+
+    private function mapCertificateFiles($items, callable $change)
+    {
+        if (!is_array($items)) {
+            return $items;
+        }
+        return array_map(function ($item) use ($change) {
+            if (is_array($item) && is_string($item['file'] ?? null)) {
+                $item['file'] = $change($item['file']);
+            }
+            return $item;
+        }, $items);
+    }
+
+    public function getInterestFileAttribute($value)
+    {
+        return documentUrl($value);
+    }
+
 
 
     public function postJob()

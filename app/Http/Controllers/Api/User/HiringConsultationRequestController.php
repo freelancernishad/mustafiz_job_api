@@ -131,8 +131,8 @@ class HiringConsultationRequestController extends Controller
                     'Thank you for booking a hiring consultation with Mustafiz Foundation.',
                     'Our team will contact you shortly to confirm your consultation slot.',
                 ],
-                $consultation->full_name ?: 'there',
-                $details,
+                'there', // typed name/details are not repeated to an unverified address
+                [],
                 'Visit Employer Dashboard',
                 $frontendUrl . '/employer'
             ));

@@ -165,7 +165,7 @@ class JobCategoryController extends Controller
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255|unique:job_categories,name',
             'parent_id' => 'nullable|exists:job_categories,id',
-            'hourly_rate' => 'nullable|numeric|min:0',
+            'hourly_rate' => 'nullable|numeric|min:0|max:99999999',
             'status' => 'nullable|in:active,inactive',
         ]);
 
@@ -205,7 +205,7 @@ class JobCategoryController extends Controller
         $validator = Validator::make($request->all(), [
             'name' => 'required|string|max:255|unique:job_categories,name,' . $jobCategory->id,
             'parent_id' => 'nullable|exists:job_categories,id',
-            'hourly_rate' => 'nullable|numeric|min:0',
+            'hourly_rate' => 'nullable|numeric|min:0|max:99999999',
             'status' => 'nullable|in:active,inactive',
         ]);
 

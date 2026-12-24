@@ -53,11 +53,13 @@ class PublicCommunicationController extends Controller
             Mail::to($data['email'])->send(new MustafizNotificationMail(
                 subject: 'We received your message — Mustafiz Foundation',
                 heading: 'Thank you for contacting us',
-                greetingName: $data['name'],
+                // Nothing the sender typed is repeated here: the address is not
+                // verified, so this mail could go to a stranger.
+                greetingName: 'there',
                 paragraphs: [
-                    'We have received your message and our team will respond as soon as possible. Below is a copy for your records:',
-                ],
-                details: $details
+                    'We have received your message and our team will respond as soon as possible.',
+                    'If you did not contact us, you can ignore this email.',
+                ]
             ));
             Mail::to(config('app.contact_email'))->send(new MustafizNotificationMail(
                 subject: 'New contact message from ' . $data['name'],

@@ -185,17 +185,17 @@ class SystemSettingsTest extends TestCase
     {
         $admin = $this->makeAdmin();
         $res = $this->as($admin)->putJson('/api/admin/system-settings', [
-            'settings' => ['APP_NAME' => 'Mustafiz Foundation', 'CONTACT_EMAIL' => 'hello@mustafiz.org'],
+            'settings' => ['APP_NAME' => 'Mustafiz Foundation', 'MAIL_FROM_NAME' => 'Mustafiz Team'],
         ])->assertStatus(200);
         $data = $this->payload($res);
         $this->assertSame('Mustafiz Foundation', $data['settings']['APP_NAME']['value']);
         $this->assertSame('dashboard', $data['settings']['APP_NAME']['source']);
         $this->assertSame('Mustafiz Foundation', config('app.name'));
-        $this->assertSame('hello@mustafiz.org', config('app.contact_email'));
+        $this->assertSame('Mustafiz Team', config('mail.from.name'));
 
         // Empty string / null = unchanged.
         $res = $this->as($admin)->putJson('/api/admin/system-settings', [
-            'settings' => ['APP_NAME' => '', 'CONTACT_EMAIL' => null],
+            'settings' => ['APP_NAME' => '', 'MAIL_FROM_NAME' => null],
         ])->assertStatus(200);
         $this->assertSame('Mustafiz Foundation', $this->payload($res)['settings']['APP_NAME']['value']);
 
@@ -447,9 +447,9 @@ class SystemSettingsTest extends TestCase
     {
         $admin = $this->makeAdmin();
         $this->as($admin)->postJson('/api/admin/system-setting', [
-            ['key' => 'MAIL_HOST', 'value' => 'smtp.example.org'],
+            ['key' => 'MAIL_FROM_NAME', 'value' => 'Mustafiz Test'],
         ])->assertStatus(200);
-        $this->assertSame('smtp.example.org', SystemSetting::getValue('MAIL_HOST'));
+        $this->assertSame('Mustafiz Test', SystemSetting::getValue('MAIL_FROM_NAME'));
 
         // Sensitive via legacy route without step-up: no bypass.
         $this->as($admin)->postJson('/api/admin/system-setting', [

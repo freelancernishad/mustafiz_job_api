@@ -69,11 +69,11 @@ $perPage = clampedPerPage($request->input('per_page'), 10);
 
         $validator->after(function ($v) use ($request, $existing) {
             foreach (['title', 'category', 'model', 'experience', 'location'] as $field) {
-                if ($request->filled($field) && $this->containsUnsafeMarkup((string) $request->input($field))) {
+                if (is_string($request->input($field)) && $this->containsUnsafeMarkup((string) $request->input($field))) {
                     $v->errors()->add($field, 'Unsafe HTML or script content is not allowed in ' . str_replace('_', ' ', $field) . '.');
                 }
             }
-            if ($request->filled('description') && $this->containsUnsafeMarkup((string) $request->input('description'))) {
+            if (is_string($request->input('description')) && $this->containsUnsafeMarkup((string) $request->input('description'))) {
                 $v->errors()->add('description', 'Unsafe script or embedded content is not allowed in description.');
             }
 

@@ -80,8 +80,8 @@ Route::prefix('user')->group(function () {
 
         Route::get('hiring-request', [JobSeekerHiringRequestController::class, 'index']);
 
-        Route::post('/hiring-request', [HiringRequestController::class, 'store']);
-        Route::post('/request-quote', [HiringRequestController::class, 'store']);
+        Route::post('/hiring-request', [HiringRequestController::class, 'store'])->middleware('throttle:20,1');
+        Route::post('/request-quote', [HiringRequestController::class, 'store'])->middleware('throttle:20,1');
 
 
           Route::post('/hiring-consultation-requests', [HiringConsultationRequestController::class, 'store']);

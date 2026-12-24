@@ -57,8 +57,14 @@ $app = Application::configure(basePath: dirname(__DIR__))
 
             if ($e instanceof HttpExceptionInterface) {
                 $status = $e->getStatusCode();
-                return $envelope($status === 429 ? 'Too many requests. Please try again later.'
-                    : (\Symfony\Component\HttpFoundation\Response::$statusTexts[$status] ?? 'Request failed.'), $status);
+                return $envelope($status === 503 && $e->getMessage() !== '' ? $e->getMessage() : ($status === 429 ? 'Too many requests. Please try again later.'
+                    : (\Symfony\Component\HttpFoundation\Response::$statusTexts[$status] ?? 'Request failed.')), $status);
+            }
+
+            // Value too long (22001), number out of range (22003) or bad date (22007) for its column.
+            if ($e instanceof \Illuminate\Database\QueryException
+                && in_array((string) $e->getCode(), ['22001', '22003', '22007'], true)) {
+                return $envelope('One of the values is too long or out of range.', 422);
             }
 
             \Illuminate\Support\Facades\Log::error('Unhandled API exception', [

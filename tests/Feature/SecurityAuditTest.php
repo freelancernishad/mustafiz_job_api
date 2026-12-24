@@ -106,13 +106,28 @@ class SecurityAuditTest extends TestCase
             'password' => 'attackerpass1', 'password_confirmation' => 'attackerpass1',
             'active_profile' => 'JobSeeker',
         ]);
-        $res2->assertStatus(409);
+        // Same answer as a new sign-up, but never a token.
+        $res2->assertStatus(201);
         $this->assertStringNotContainsString('"token"', $res2->getContent());
 
-        // Unverified login: no token
-        $this->postJson('/api/auth/user/login', [
-            'email' => 'new@mustafiz.org', 'password' => 'password123',
-        ])->assertStatus(403);
+        // Two people claimed the address: after the owner confirms the code,
+        // neither of the two passwords may open the account.
+        User::where('email', 'new@mustafiz.org')->update(['otp' => Hash::make('123456')]);
+        $this->postJson('/api/auth/user/verify-otp', ['email' => 'new@mustafiz.org', 'otp' => '123456'])->assertStatus(200);
+        foreach (['password123', 'attackerpass1'] as $password) {
+            $this->postJson('/api/auth/user/login', ['email' => 'new@mustafiz.org', 'password' => $password])->assertStatus(401);
+        }
+    }
+
+    public function test_repeated_sign_up_with_same_password_keeps_it_and_unverified_login_has_no_token(): void
+    {
+        $form = ['name' => 'New', 'email' => 'again@mustafiz.org', 'password' => 'password123',
+            'password_confirmation' => 'password123', 'active_profile' => 'JobSeeker'];
+        $this->postJson('/api/auth/user/register', $form)->assertStatus(201);
+        $this->postJson('/api/auth/user/register', $form)->assertStatus(201);
+        $res = $this->postJson('/api/auth/user/login', ['email' => 'again@mustafiz.org', 'password' => 'password123']);
+        $res->assertStatus(403);
+        $this->assertStringNotContainsString('"token"', $res->getContent());
     }
 
     // Register -> OTP -> login happy path; wrong OTP attempts limited
@@ -395,6 +410,7 @@ class SecurityAuditTest extends TestCase
     {
         $admin = $this->makeAdmin();
         $user = $this->makeUser();
+        $admin->forceFill(['id' => $user->id])->save();
         $this->assertSame($admin->id, $user->id);
         $this->withHeader('Authorization', 'Bearer ' . $this->userToken($user))
             ->getJson('/api/server-status')->assertStatus(401);
@@ -404,6 +420,7 @@ class SecurityAuditTest extends TestCase
     {
         $user = $this->makeUser();
         $admin = $this->makeAdmin();
+        $admin->forceFill(['id' => $user->id])->save();
         $this->assertSame($admin->id, $user->id);
         $this->withHeader('Authorization', 'Bearer ' . $this->adminToken($admin))
             ->getJson('/api/auth/user/me')->assertStatus(401);

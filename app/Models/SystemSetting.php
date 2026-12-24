@@ -39,12 +39,19 @@ class SystemSetting extends Model
 
     /**
      * Keys that require step-up admin-password confirmation to set/clear:
-     * every secret, plus mode/origins/token-lifetime switches.
+     * every secret, mode/origins/token-lifetime switches, and every address
+     * that decides where reset links, mail (with its password), files or
+     * payments go.
      */
     public const SENSITIVE_KEYS = [
         'STRIPE_SECRET', 'STRIPE_WEBHOOK_SECRET', 'MAIL_PASSWORD',
         'AWS_SECRET_ACCESS_KEY', 'AWS_ACCESS_KEY_ID',
         'STRIPE_MODE', 'ALLOWED_ORIGINS', 'JWT_TTL',
+        'STRIPE_PUBLISHABLE_KEY', 'GOOGLE_CLIENT_ID',
+        'APP_URL', 'FRONTEND_URL', 'DASHBOARD_URL', 'CONTACT_EMAIL',
+        'MAIL_MAILER', 'MAIL_HOST', 'MAIL_PORT', 'MAIL_USERNAME',
+        'MAIL_ENCRYPTION', 'MAIL_FROM_ADDRESS',
+        'AWS_BUCKET', 'AWS_URL', 'AWS_ENDPOINT', 'AWS_FILE_LOAD_BASE',
     ];
 
     public static function isAllowed(string $key): bool
