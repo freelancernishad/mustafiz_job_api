@@ -27,6 +27,6 @@ return [
     'allowed_headers' => ['Content-Type', 'Authorization', 'Accept', 'X-Requested-With'],
     'exposed_headers' => [],
     'max_age' => 3600,
-    // Auth is Bearer-token based; credentialed CORS is not needed.
-    'supports_credentials' => false,
+    // Exact origins only (no wildcards), so credentialed CORS is safe for browser clients.
+    'supports_credentials' => true,
 ];
